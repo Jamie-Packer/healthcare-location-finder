@@ -633,31 +633,8 @@ def run(force: bool, reset_history: bool = False) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Refresh and validate location data")
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Rebuild even when sources are unchanged, and allow a large row-count change",
-    )
-    parser.add_argument(
-        "--reset-history",
-        action="store_true",
-        help="Allow rebuilding without restoring the previous snapshot history",
-    )
-    args = parser.parse_args()
-    try:
-        run(
-            force=args.force or _enabled("FORCE_REFRESH"),
-            reset_history=args.reset_history or _enabled("RESET_HISTORY"),
-        )
-    except ValidationError as exc:
-        _finish("fail", "checks failed", {"ok": False, "failures": exc.failures})
-        raise SystemExit(1) from exc
-    except SystemExit:
-        raise
-    except Exception as exc:
-        _finish("fail", "refresh failed", {"ok": False, "failures": [str(exc)]})
-        raise SystemExit(1) from exc
+    from ingest.v2.refresh import main as prepare
+    prepare()
 
 
 if __name__ == "__main__":

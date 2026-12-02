@@ -63,7 +63,8 @@ def bound_manifest(raw, pointer):
     validate_manifest(manifest)
     if any(manifest[field] != pointer[field] for field in ("build_id", "schema_version", "contract_sha256")):
         raise ValueError("Manifest identity differs from the channel")
-    if not manifest["required_core_complete"] or manifest["worktree_dirty"]:
+    if (not manifest["required_core_complete"] or manifest["worktree_dirty"]
+            or manifest["data_scope"] != "full" or manifest.get("acquisition_mode") != "checked"):
         raise ValueError("Channel refers to a release ineligible for stable serving")
     return manifest
 

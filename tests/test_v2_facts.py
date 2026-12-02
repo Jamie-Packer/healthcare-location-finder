@@ -32,7 +32,8 @@ def test_units_and_source_assertions(catalogue):
     assert query("select count(*) from selected")[0]==query("select count(*) from location_record")[0]
     assert query("select count(*) from location_record where mapping_basis='legacy_validated_cross_reference'")[0][0]>=1
     assert not query("""select 1 from source_relationship join source_edition using(source_edition_id)
-                    where source_product_id in ('ods/wlhbsite','ods/npraccur')""")
+                    where source_product_id in ('ods/wlhbsite','ods/npraccur')
+                    and interpretation_kind<>'geography_of_source_record'""")
     assert query("""select distinct interpretation_kind from source_relationship join source_edition using(source_edition_id)
                     where source_product_id='phs/hospitals'""")==[("geography_of_source_record",)]
     assert not query("""select 1 from selected where code in ('EPA1','OLD1','1-103')""")

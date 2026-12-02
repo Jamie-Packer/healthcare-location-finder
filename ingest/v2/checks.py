@@ -15,12 +15,16 @@ CHECKS = {
         left join source_observation t on t.source_observation_id=r.target_observation_id where s.source_record_id<>r.subject_record_id
         or t.source_record_id<>r.target_record_id or s.source_edition_id<>r.source_edition_id or t.source_edition_id<>r.source_edition_id""",
     "one eligible mapping": """with eligible as (select distinct source_record_id from source_observation
+        join source_edition using(source_edition_id)
         where record_kind in ('site','service','practice','service_base') and record_state='active'
+        and source_product_id not like 'ord/%'
         and coalesce(native_class_code,'') not like '%RO31%'), actual as (select source_record_id,count(*) n
         from location_record group by 1) select 1 from eligible full join actual using(source_record_id)
         where n is distinct from 1 or eligible.source_record_id is null""",
     "one organisation mapping": """with eligible as (select source_record_id from source_observation where record_kind='organisation'
-        union select target_record_id from source_relationship where interpretation_kind<>'geography_of_source_record'),
+        union select target_record_id from source_relationship r where interpretation_kind<>'geography_of_source_record'
+        and not exists(select 1 from source_observation o where o.source_record_id=r.target_record_id
+        and o.record_kind in ('site','service','practice','service_base','geography'))),
         actual as (select source_record_id,count(*) n from organisation_record group by 1)
         select 1 from eligible full join actual using(source_record_id) where n is distinct from 1 or eligible.source_record_id is null""",
     "preferred alias": """select 1 from search_entity e left join entity_alias a using(entity_id)

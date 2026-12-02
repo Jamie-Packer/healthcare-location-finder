@@ -131,7 +131,7 @@ class MemoryChannel:
 
     def set_build(self, source, stamp, sequence, kind="forward"):
         manifest = dict(source.manifest, build_id=stamp, worktree_dirty=False, required_core_complete=True,
-                        data_scope="full", commit=stamp.split("-")[1]+"0"*28, producing_run=stamp.split("-")[2][1:],
+                        data_scope="full", acquisition_mode="checked", commit=stamp.split("-")[1]+"0"*28, producing_run=stamp.split("-")[2][1:],
                         producing_attempt="1")
         raw = json.dumps(manifest).encode()
         tag = release_tag(stamp)

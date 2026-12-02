@@ -3,20 +3,23 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
-import hashlib
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import re
-from threading import Lock
+from threading import Lock, local
 import time
+from zoneinfo import ZoneInfo
 
 import requests
 from .identity import canonical, checksum, key, calendar
-from .products import read_product
+from .products import read_product, read_projection
 
-VERSION = "ord-public-fields-1"
+VERSION = "ord-public-fields-2"
 PRODUCT = "ord/organisation"
+AGE_DAYS = 28
+OUTCOMES = ("success_nonempty","success_empty","failed","not_attempted")
 BASE = "https://directory.spineservices.nhs.uk/ORD/2-0-0/organisations/"
 CODES = re.compile("[A-Z0-9]{2,12}")
 
@@ -25,9 +28,16 @@ def utc():
     return datetime.now(timezone.utc).isoformat()
 
 
-def universe(root):
-    return sorted({r["code"].strip().upper() for _,r in read_product(root,"ods/wlhbsite")
-                  if not r.get("legal_end") and CODES.fullmatch(r["code"].strip().upper())})
+def universe(root, projection=None, evaluation=None):
+    evaluation = evaluation or datetime.now(timezone.utc).date()
+    records = read_projection(projection,"ods/wlhbsite") if projection else read_product(root,"ods/wlhbsite")
+    codes = set()
+    for _, row in records:
+        code = row["code"].strip().upper()
+        end, start = calendar(row.get("legal_end")), calendar(row.get("legal_start"))
+        if CODES.fullmatch(code) and (not end or end > evaluation) and (not start or start <= evaluation):
+            codes.add(code)
+    return sorted(codes)
 
 
 def project(payload, code):
@@ -47,9 +57,19 @@ def project(payload, code):
                          status=rel.get("Status"),target=orgid,target_role=role.get("id"),
                          role_instance=str(role["uniqueRoleId"]) if "uniqueRoleId" in role else None,
                          dates=intervals(rel.get("Date",[]))))
-    return dict(code=code,name=org.get("Name"),status=org.get("Status"),
+    # NHS organisation and service-premises names are useful lookup facts.
+    # Free text, contact details and addresses of unverified provider offices
+    # are outside the bridge projection.
+    loc = org.get("GeoLoc",{}).get("Location",{})
+    klass = org.get("orgRecordClass")
+    premises = {field:str(loc[field]) for field in ("AddrLn1","AddrLn2","AddrLn3","Town","PostCode","Country","UPRN")
+                if klass=="RC2" and loc.get(field) not in (None,"")}
+    return dict(code=code,name=org.get("Name"),status=org.get("Status"), record_class=klass,
                 updated=org.get("LastChangeDate"),dates=intervals(org.get("Date",[])),
-                roles=sorted([str(r["id"]) for r in org.get("Roles",{}).get("Role",[])]),
+                roles=sorted([[str(r["id"]),str(r["uniqueRoleId"]) if "uniqueRoleId" in r else None,
+                               r.get("primaryRole"),r.get("Status"),intervals(r.get("Date",[]))]
+                              for r in org.get("Roles",{}).get("Role",[])],key=canonical),
+                premises=premises,
                 relationships=sorted(rels,key=canonical))
 
 
@@ -57,19 +77,35 @@ def load(path, codes, run=None, branch=None, commit=None):
     artifact=json.loads(path.read_text(encoding="utf-8"))
     meta=artifact["manifest"]
     entries=artifact["entries"]
-    if (meta["version"]!=VERSION or meta["universe"]!=checksum(sorted(codes)) or
+    if (meta["version"]!=VERSION or meta["universe"]!=checksum(sorted(codes)) or meta["age_days"] != AGE_DAYS or
             meta["entries_sha256"]!=checksum(entries) or (run and str(meta["run"])!=str(run)) or
             (branch and meta["branch"]!=branch) or (commit and meta["commit"]!=commit)):
         raise ValueError("Incompatible lookup artifact")
     for code,r in entries.items():
-        if not CODES.fullmatch(code) or r["response_sha256"]!=(checksum(r["facts"]) if r["facts"] is not None else None):
+        successful = r["last_success_at"]
+        if (not CODES.fullmatch(code) or r["lookup_outcome"] not in OUTCOMES
+                or r["response_sha256"]!=(checksum(r["facts"]) if successful else None)):
             raise ValueError("Invalid lookup entry")
+        if r["facts"] is not None and (not successful or r["facts"]["code"]!=code):
+            raise ValueError("Invalid lookup owner")
+        if r["last_attempt_at"] and successful and instant(successful)>instant(r["last_attempt_at"]):
+            raise ValueError("Lookup success is newer than its attempt")
+    if not set(codes)<=entries.keys():
+        raise ValueError("Incomplete eligible lookup universe")
+    instant(meta["checked_at"])
     return entries
 
 
 def blank():
     return dict(lookup_outcome="not_attempted",facts=None,response_sha256=None,
                 last_attempt_at=None,last_success_at=None,failure_reason=None)
+
+
+def instant(value):
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset()!=timezone.utc.utcoffset(None):
+        raise ValueError("Expected a UTC acquisition timestamp")
+    return stamp
 
 
 def sweep(codes, prior, fetch, budget=600, now=utc, clock=time.monotonic):
@@ -86,7 +122,9 @@ def sweep(codes, prior, fetch, budget=600, now=utc, clock=time.monotonic):
         while pending and clock()<deadline:
             batch=pending[:2]
             del pending[:2]
-            for code,result in zip(batch,pool.map(fetch,batch)):
+            for code,result in zip(batch,pool.map(lambda code: fetch(code,deadline),batch)):
+                if result is None:
+                    continue
                 record=entries[code]
                 record["last_attempt_at"]=now()
                 facts,error=result
@@ -105,19 +143,32 @@ def sweep(codes, prior, fetch, budget=600, now=utc, clock=time.monotonic):
 def fetcher():
     lock=Lock()
     last=[0.]
-    def fetch(code):
+    threads=local()
+    def fetch(code, deadline):
+        if not hasattr(threads,"session"):
+            threads.session=requests.Session()
+        attempted = False
         for attempt in range(3):
             with lock:
-                time.sleep(max(0.,last[0]+0.25-time.monotonic()))
+                delay=max(0.,last[0]+0.25-time.monotonic())
+                if time.monotonic()+delay>=deadline:
+                    return (None,"budget_exhausted") if attempted else None
+                time.sleep(delay)
                 last[0]=time.monotonic()
+            attempted = True
             try:
-                response=requests.get(BASE+code,params={"_format":"json"},timeout=15)
+                timeout=max(.01,min(15, (deadline-time.monotonic())/2))
+                response=threads.session.get(BASE+code,headers={"Accept":"application/json"},timeout=(timeout,timeout))
                 response.raise_for_status()
+                if response.status_code==204:
+                    return None,None
                 return project(response.json(),code),None
             except (requests.RequestException,KeyError,TypeError,ValueError) as exc:
                 transient=isinstance(exc,(requests.Timeout,requests.ConnectionError)) or (
                     isinstance(exc,requests.HTTPError) and (exc.response.status_code==429 or exc.response.status_code>=500))
                 if not transient or attempt==2:
+                    return None,type(exc).__name__
+                if time.monotonic()+2**attempt>=deadline:
                     return None,type(exc).__name__
                 time.sleep(2**attempt)
     return fetch
@@ -128,7 +179,9 @@ def ledger(codes, entries, evaluation):
     for code in sorted(set(codes)|set(entries)):
         r=entries.get(code,blank())
         age=(evaluation-date.fromisoformat(r["last_success_at"][:10])).days if r["last_success_at"] else None
-        fresh=("unknown" if age is None else "stale" if age>28 else
+        if age is not None and age<0:
+            raise ValueError("Lookup success is later than the evaluation day")
+        fresh=("unknown" if age is None else "stale" if age>AGE_DAYS else
                "fresh" if age==0 and r["lookup_outcome"].startswith("success") else "cached_usable")
         facts=r["facts"]
         requests_.append(dict(product_id=PRODUCT,record_namespace="ods",canonical_identifier=code,
@@ -137,7 +190,9 @@ def ledger(codes, entries, evaluation):
             last_attempt_at=r["last_attempt_at"],last_success_at=r["last_success_at"],
             cache_used=facts is not None and fresh!="fresh",cache_age_days=age,freshness_state=fresh,
             failure_reason=r["failure_reason"]))
-    return {"schema_version":"1.0.0","projection_version":VERSION,"universe_sha256":checksum(sorted(codes)),"requests":requests_}
+    return {"schema_version":"1.0.0","projection_version":VERSION,"age_days":AGE_DAYS,
+            "universe_sha256":checksum(sorted(codes)),"totals":dict(sorted(Counter(r["lookup_outcome"] for r in requests_).items())),
+            "requests":requests_}
 
 
 def include(facts, requests_, entries):
@@ -154,11 +209,19 @@ def include(facts, requests_, entries):
         rid=facts.record("ods",code)
         facts.product, facts.edition, facts.locator=product,eid,"Organisation"
         facts.observations.clear()
-        row=dict(code=code,name=record["name"],status=record["status"],role=" ".join(record["roles"]))
+        roles=record["roles"]
+        row=dict(code=code,name=record["name"],status=record["status"],record_class=record.get("record_class"),
+                 role=next((r[0] for r in roles if r[2]),None),updated=record["updated"],
+                 native_roles=roles)
+        row.update({key:value for field,key in (("AddrLn1","address_1"),("AddrLn2","address_2"),("AddrLn3","address_3"),
+                   ("Town","town"),("PostCode","postcode"),("Country","country_name"),("UPRN","uprn"))
+                   if (value:=record["premises"].get(field)) is not None})
         for typ,start,end in record["dates"]:
-            if typ=="Legal":
-                row.update(legal_start=start,legal_end=end)
-        oid=facts.observe(rid,"ods",row,"code","unknown")
+            if typ in ("Legal","Operational"):
+                row.update({typ.lower()+"_start":start,typ.lower()+"_end":end})
+        kind={"RC1":"organisation","RC2":"site"}.get(record["record_class"],"unknown")
+        oid=facts.observe(rid,"ods",row,"code",kind)
+        exact = set()
         for index,r in enumerate(record["relationships"]):
             target=facts.record("ods",r["target"])
             dates={}
@@ -169,7 +232,11 @@ def include(facts, requests_, entries):
             field="Rels.Rel"
             scheme="native-instance-1" if native else "endpoint-field-bucket-1"
             parts=[native] if native else [target,r["code"],field]
-            facts.w.add("source_relationship",assertion_id=key("as1",eid,rid,target,checksum(r)),
+            aid=key("as1",eid,rid,target,checksum(r))
+            if aid in exact:
+                continue
+            exact.add(aid)
+            facts.w.add("source_relationship",assertion_id=aid,
                 source_edition_id=eid,subject_record_id=rid,subject_observation_id=oid,target_record_id=target,
                 native_relationship_id=native,assertion_comparison_scheme=scheme,
                 assertion_comparison_key=key("ac1",scheme,PRODUCT,rid,*parts),source_field=field,
@@ -181,21 +248,40 @@ def include(facts, requests_, entries):
                     "RE5":"directed_by","RE2":"subdivision_of"}.get(r["code"],"other"),interpretation_rule="ord-rel-1",**dates)
 
 
+def require_window(now):
+    local = now.astimezone(ZoneInfo("Europe/London"))
+    if local.weekday()>4 or not 8<=local.hour<18:
+        raise ValueError("Run the lookup within the weekday 08:00–18:00 UK service window")
+
+
+def outcome_totals(entries):
+    return dict(sorted(Counter(r["lookup_outcome"] for r in entries.values()).items()))
+
+
+def write_artifact(path,codes,entries,branch=None):
+    meta=dict(version=VERSION,universe=checksum(sorted(codes)),entries_sha256=checksum(entries),checked_at=utc(),
+              age_days=AGE_DAYS,run=os.getenv("GITHUB_RUN_ID"),branch=branch or os.getenv("GITHUB_REF_NAME"),
+              commit=os.getenv("GITHUB_SHA"))
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(canonical(dict(manifest=meta,entries=entries)),encoding="utf-8")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("raw",type=Path)
     parser.add_argument("output",type=Path)
     parser.add_argument("--prior",type=Path)
+    parser.add_argument("--budget",type=int,default=600)
     args=parser.parse_args()
     now=datetime.now(timezone.utc)
-    if now.weekday()>4 or not 8<=now.hour<17:
-        raise SystemExit("Run in the weekday daytime service window")
+    require_window(now)
+    if not 1 <= args.budget <= 600:
+        parser.error("Budget must be from 1 to 600 seconds")
     codes=universe(args.raw)
     prior=load(args.prior,codes) if args.prior else {}
-    entries=sweep(codes,prior,fetcher())
-    meta=dict(version=VERSION,universe=checksum(codes),entries_sha256=checksum(entries),checked_at=utc(),
-              run=os.getenv("GITHUB_RUN_ID"),branch=os.getenv("GITHUB_REF_NAME"),commit=os.getenv("GITHUB_SHA"))
-    args.output.write_text(canonical(dict(manifest=meta,entries=entries)),encoding="utf-8")
+    entries=sweep(codes,prior,fetcher(),args.budget)
+    write_artifact(args.output,codes,entries)
+    print("Lookup outcomes",outcome_totals(entries))
 
 
 if __name__=="__main__":

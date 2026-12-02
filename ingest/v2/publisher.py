@@ -1,14 +1,12 @@
 """Prepare a verified candidate without modifying a published release."""
 
 import argparse
-from datetime import date, datetime, timezone
-import hashlib
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-import time
 
 from ingest.channel import build_id
 from ingest.download import sha256_file
@@ -17,7 +15,7 @@ from .identity import checksum
 from .package import export, verify, ZIP
 from .projection import project
 from .resolution import resolve
-from .schema import RECIPES, VERSION
+from .schema import RECIPES, fingerprint
 from .serving import interfaces
 from .stage import connect, stage
 
@@ -29,28 +27,50 @@ def git(*args):
 
 
 def code_digest():
-    paths=git("ls-files","ingest","dbt/seeds","requirements.txt","requirements-build.txt").splitlines()
+    paths=git("ls-files","--cached","--others","--exclude-standard","--",
+              "ingest","dbt/seeds","dbt/reference","requirements.txt","requirements-build.txt").splitlines()
     return checksum([(p,sha256_file(ROOT/p)) for p in paths])
 
 
-def metadata(work,build,now,enable_address,scope,ledger):
+def metadata(work,build,now,enable_address,scope,ledger,checked=False):
+    from .intake import CACHE_DAYS, REQUIRED, registry_shape
+
     coverage=json.loads((work/"coverage.json").read_text())
     rules=dict(grouping="location-grouping-1",preference="site-preference-1",organisation="org-conformance-1",
                org_name_address_enabled=enable_address,relationships="relationship-current-1",native="fact-set-1")
-    core=scope=="full" and all(p["rows"]>0 for p in coverage)
+    if scope == "full":
+        for item in coverage:
+            if item["state"] != "omitted":
+                registry_shape(item["product"],item["rows"],item.get("raw_rows"))
+    core = scope == "full" and REQUIRED <= {p["product"] for p in coverage if p["state"] != "omitted"}
     return dict(build_id=build,built_at=now.isoformat(),evaluation_date=now.date().isoformat(),
                 commit=git("rev-parse","HEAD"),worktree_dirty=bool(git("status","--porcelain")),
                 producing_run=os.getenv("GITHUB_RUN_ID"),producing_attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
                 code_fingerprint=code_digest(),rule_versions=rules,consumer_interface_versions=RECIPES,
                 current_relationship_policy_version=rules["relationships"],sources=coverage,
-                data_scope=scope,required_core_complete=core,optional_coverage_state="included",
+                data_scope=scope,required_core_complete=core, acquisition_mode="checked" if checked else "pinned",
+                optional_coverage_state="omitted" if any(r["state"]=="omitted" for r in coverage) else "included",
                 enrichment_state="complete" if ledger["requests"] and all(
                     r["freshness_state"] in ("fresh","cached_usable") for r in ledger["requests"]) else "degraded",
-                freshness_policy={"ord/organisation":{"maximum_success_age_days":28},
-                  "maintained/ni_hsc_hospitals":"maintained snapshot","bulk":"current acquisition or explicitly pinned preview"})
+                freshness_policy={**{p:{"maximum_success_age_days":age} for p,age in CACHE_DAYS.items()},
+                  "ord/organisation":{"maximum_success_age_days":28},"maintained/ni_hsc_hospitals":"maintained snapshot"})
 
 
-def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_address=False,now=None):
+def preflight(manifest, ledger, previous, today, force):
+    inputs = sorted([p["product"], p.get("sha256"), p.get("upstream_sha256"),
+                     p["projection_version"], p["state"],p.get("published_date"),p.get("upstream_edition"),
+                     p.get("failure_reason")] for p in manifest["sources"])
+    lookups = [[r["canonical_identifier"],r["lookup_outcome"],r["response_sha256"],
+               r["freshness_state"],r["cache_used"],r["failure_reason"]] for r in ledger["requests"]]
+    value = checksum([fingerprint(), manifest["code_fingerprint"], manifest["rule_versions"], inputs, lookups])
+    manifest["preflight_fingerprint"] = value
+    transition = previous.get("next_known_transition_at") if previous else None
+    return bool(previous and not force and previous.get("preflight_fingerprint") == value
+                and (not transition or today.isoformat() < transition))
+
+
+def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_address=False,now=None,
+          *, projected=None, acquisitions=None, accepted=None, baseline=None, diagnostics=None, force=False):
     now=now or datetime.now(timezone.utc)
     run=os.getenv("GITHUB_RUN_ID") if not fixtures else None
     build=build_id(git("rev-parse","HEAD"),run,os.getenv("GITHUB_RUN_ATTEMPT"),now)
@@ -62,16 +82,23 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
         work=Path(tmp)
         db=connect(work/"stage.duckdb")
         try:
-            stage(db,raw,work,now.date(),bridge)
+            stage(db,raw,work,now.date(),bridge,projected=projected,acquisitions=acquisitions)
             ledger=json.loads((work/"acquisition_status.json").read_text())
-            resolve(db,enable_address)
-            project(db,now.date(),ledger)
-            interfaces(db,build)
-            diff=compare(db,build,previous,v1)
-            m=metadata(work,build,now,enable_address,"fixture" if fixtures else "full",ledger)
-            m["derived_state_fingerprint"]=checksum(db.execute("""select association_state,eligibility_basis,freshness_state,
-                    count(*) from entity_location group by all order by all""").fetchall())
+            m=metadata(work,build,now,enable_address,"fixture" if fixtures else "full",ledger,bool(acquisitions))
+            skip = preflight(m,ledger,accepted,now.date(),force)
             m["next_known_transition_at"]=next_transition(db,ledger,now.date())
+            if diagnostics:
+                from .package import write_json
+                write_json(diagnostics, {**m, "action":"skip" if skip else "build", "acquisition":ledger})
+            if skip:
+                return None
+            resolve(db,enable_address)
+            project(db,now.date(),ledger, m["sources"])
+            interfaces(db,build)
+            diff=compare(db,build,baseline() if baseline else previous,v1)
+            m["derived_state_fingerprint"]=db.execute("""select sha256(string_agg(to_json(row(entity_location_id,
+                association_state,eligibility_basis,freshness_state,current_eligible))::varchar,chr(10)
+                order by entity_location_id)) from entity_location""").fetchall()[0][0] or checksum([])
             export(db,work,work/"release",m,diff)
         finally:
             db.close()
@@ -81,10 +108,12 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
 
 
 def next_transition(db,ledger,today):
-    from datetime import timedelta
     values=[date.fromisoformat(r["last_success_at"][:10])+timedelta(days=29) for r in ledger["requests"] if r["last_success_at"]]
     for table in ("source_relationship","source_observation"):
-        for k in ("legal_start_date","legal_end_date","operational_start_date","operational_end_date"):
+        fields = ["legal_start_date","legal_end_date","operational_start_date","operational_end_date"]
+        if table == "source_observation":
+            fields.extend(("registration_start_date","registration_end_date"))
+        for k in fields:
             d=db.execute(f"select min({k}) from {table} where {k}>?",[today]).fetchall()[0][0]
             if d:
                 values.append(d)
@@ -102,8 +131,8 @@ def main():
     p.add_argument("--org-name-address",action="store_true",help="Evaluate the optional provider address comparison")
     a=p.parse_args()
     raw=a.raw or ROOT/("dbt/fixtures" if a.fixtures else "data/raw")
-    out=a.out or ROOT/"data/build"/("fixture-v2-" if a.fixtures else "candidate-v2-").__add__(
-        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    prefix = "fixture-v2-" if a.fixtures else "candidate-v2-"
+    out=a.out or ROOT/"data/build"/(prefix + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
     print(build(raw,out,a.fixtures,a.previous,a.v1,a.bridge,a.org_name_address),out)
 
 

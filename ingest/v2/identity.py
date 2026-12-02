@@ -44,9 +44,9 @@ def postcode(value):
 def identifier(system, value):
     clean = value.strip().upper()
     if system == "uk_companies_house":
-        if re.fullmatch("[0-9]{1,8}", clean):
+        if re.fullmatch("[0-9]{1,8}", clean) and int(clean):
             return clean.zfill(8)
-        return clean if re.fullmatch("[A-Z]{2}[0-9]{6}", clean) else None
+        return clean if re.fullmatch("[A-Z]{2}[0-9]{6}", clean) and int(clean[2:]) else None
     return clean or None
 
 

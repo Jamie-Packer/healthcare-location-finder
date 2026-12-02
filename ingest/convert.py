@@ -9,6 +9,9 @@ from __future__ import annotations
 import csv
 from io import StringIO
 from pathlib import Path
+import re
+
+from ingest.v2.identity import postcode
 
 CIW_KEEP = {
     "Care Home Service": {"Adults With Nursing", "Adults Without Nursing"},
@@ -29,6 +32,7 @@ CIW_COLUMNS = {
     "Service address UPRN": "uprn",
     "Provider address line 1": "provider_address_1",
     "Provider address line 2": "provider_address_2",
+    "Provider address line 3": "provider_address_3",
     "Provider town/city": "provider_town",
     "Provider postcode": "provider_postcode",
     "Local authority": "local_authority",
@@ -38,7 +42,15 @@ CIW_COLUMNS = {
     "Company number": "company_number",
     "Charity number": "charity_number",
     "Provider registration date": "provider_registered_on",
+    "Last updated on": "updated",
 }
+CIW_AREA_LABELS = {
+    "blaenau gwent","bridgend","caerphilly","cardiff","carmarthenshire","ceredigion",
+    "conwy","denbighshire","flintshire","gwynedd","isle of anglesey","merthyr tydfil",
+    "monmouthshire","neath port talbot","newport","pembrokeshire","powys","rhondda cynon taf",
+    "swansea","torfaen","vale of glamorgan","wrexham",
+}
+CIW_EXTENT_FIELDS = {"other_service_postcodes":"Other service address(es)", "domiciliary_area":"Domiciliary care area"}
 
 CARE_HOME_SUBTYPES = {
     "Older People",
@@ -98,6 +110,7 @@ RQIA_FIELDS = {
     "Category": "category",
     "Provider": "provider_name",
 }
+RQIA_OPTIONAL_FIELDS = {"Max Approved Places": "max_approved_places"}
 
 
 def _read_text(path: Path) -> str:
@@ -116,6 +129,10 @@ def _clean(value: object) -> str:
     return "" if text.lower() == "nan" else text
 
 
+def _supplied(value: object) -> str:
+    return "" if value is None else str(value)
+
+
 def _keep(service_type: str, subtype: str, allowed: dict[str, set[str] | None]) -> bool:
     rule = allowed.get(service_type)
     if rule is None and service_type not in allowed:
@@ -127,6 +144,9 @@ def _keep(service_type: str, subtype: str, allowed: dict[str, set[str] | None]) 
 
 def _write(dest: Path, fieldnames: list[str], rows: list[dict[str, str]]) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if rows:
+        present = set().union(*(row.keys() for row in rows))
+        fieldnames = [field for field in fieldnames if field in present]
     with dest.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, lineterminator="\n", extrasaction="ignore")
         writer.writeheader()
@@ -182,16 +202,26 @@ def _mapped_rows(
         subtype = _clean(record.get("Service sub-type") or record.get("Subtype"))
         if not _keep(service_type, subtype, allowed):
             continue
-        mapped = {out_name: _clean(record.get(header)) for header, out_name in columns.items()}
-        if mapped.get("service_urn") or mapped.get("service_id"):
-            if mapped.get("name"):
+        mapped = {out_name: _supplied(record[header]) for header, out_name in columns.items() if header in record}
+        if _clean(mapped.get("service_urn") or mapped.get("service_id")):
+            if _clean(mapped.get("name")):
+                if label == "CIW register":
+                    # Retain structured clues from these fields, with the
+                    # remaining free text outside the published projection.
+                    other = record.get(CIW_EXTENT_FIELDS["other_service_postcodes"])
+                    if other:
+                        tokens = re.findall(r"\b[A-Z]{1,2}[0-9][A-Z0-9]?\s?[0-9][A-Z]{2}\b", other, re.I)
+                        mapped["other_service_postcodes"] = "\n".join(t for t in tokens if postcode(t))
+                    area = _clean(record.get(CIW_EXTENT_FIELDS["domiciliary_area"]))
+                    if area.casefold() in CIW_AREA_LABELS:
+                        mapped["domiciliary_area"] = area
                 rows.append(mapped)
     return rows
 
 
 def convert_ciw(source: Path, dest: Path) -> int:
     rows = _mapped_rows(source, CIW_COLUMNS, CIW_KEEP, CIW_REQUIRED, "CIW register")
-    return _write(dest, list(CIW_COLUMNS.values()), rows)
+    return _write(dest, [*CIW_COLUMNS.values(),*CIW_EXTENT_FIELDS], rows)
 
 
 def convert_care_inspectorate(source: Path, dest: Path) -> int:
@@ -231,27 +261,31 @@ def convert_rqia(source: Path, dest: Path) -> int:
     missing = [label for label in RQIA_FIELDS if label not in indexes]
     if missing:
         raise RuntimeError("RQIA register is missing " + ", ".join(missing))
+    indexes.update({label:headers.index(label) for label in RQIA_OPTIONAL_FIELDS if label in headers})
+    fields = RQIA_FIELDS | RQIA_OPTIONAL_FIELDS
     rows: list[dict[str, str]] = []
     for raw in grid[header_at + 1:]:
         record = {
-            label: _clean(raw[index] if index < len(raw) else "")
+            label: _supplied(raw[index] if index < len(raw) else "")
             for label, index in (
-                (label, indexes[header]) for header, label in RQIA_FIELDS.items()
+                (label, indexes[header]) for header, label in fields.items() if header in indexes
             )
         }
-        if not record["service_id"] or not record["name"]:
+        if not _clean(record["service_id"]) or not _clean(record["name"]):
             continue
-        if record["category"] not in RQIA_CATEGORIES:
+        if record["category"].strip() not in RQIA_CATEGORIES:
             continue
+        if not record.get("max_approved_places","").strip().isdecimal():
+            record.pop("max_approved_places",None)
         rows.append(record)
-    return _write(dest, list(RQIA_FIELDS.values()), rows)
+    return _write(dest, list(fields.values()), rows)
 
 
 def _csv_records(source: Path, required: tuple[str, ...], label: str) -> list[dict[str, str]]:
     reader = csv.DictReader(StringIO(_read_text(source)))
     _require_headers(reader.fieldnames, required, label)
     return [
-        {name.strip(): _clean(value) for name, value in row.items() if name}
+        {name.strip(): _supplied(value) for name, value in row.items() if name}
         for row in reader
     ]
 
@@ -340,9 +374,9 @@ CONVERTERS = {
 }
 
 OUTPUT_FIELDS = {
-    "ciw": list(CIW_COLUMNS.values()),
+    "ciw": [*CIW_COLUMNS.values(),*CIW_EXTENT_FIELDS],
     "care_inspectorate": list(INSPECTORATE_COLUMNS.values()),
-    "rqia": list(RQIA_FIELDS.values()),
+    "rqia": list((RQIA_FIELDS | RQIA_OPTIONAL_FIELDS).values()),
     "phs_hospitals": [
         "hospital_code", "name", "address_1", "address_2", "address_3", "address_4",
         "postcode", "health_board_code", "council_code",

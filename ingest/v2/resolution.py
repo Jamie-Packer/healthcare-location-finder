@@ -4,11 +4,14 @@ from collections import defaultdict
 from itertools import combinations
 
 from .identity import canonical, key, members, normalise
+from .relational import selection_stages
 from .storage import Writer, rows
 
 ORG_RULE = "org-conformance-1"
 SITE_RULE = "site-preference-1"
 GROUP_RULE = "location-grouping-1"
+CONFLICT_RULE = "qualified-identifier-conflicts-1"
+LEGACY_NHS_RULE = "cqc-ods-public-provider-1"
 
 
 class Components:
@@ -46,48 +49,22 @@ def decision(w, kind, left, right, group, outcome, reason, rule, evidence, compo
               resolution_decision_id=did,evidence_side=side,evidence_role=role,evidence_table=table,evidence_id=claim)
 
 
-def prepare(db):
-    db.execute("""create table profiles as
-        select r.source_record_id rid,r.record_namespace ns,r.canonical_identifier code,
-        o.source_observation_id oid,o.record_kind kind,e.source_product_id product,o.record_state state,
-        o.native_class_code,o.native_class_label,o.service_category category,o.source_updated_date,
-        n.source_name_id nid,n.name_text label,n.name_normalised norm,
-        a.source_address_id aid,a.postcode_compact pc,a.postcode_status,a.ordinal,
-        concat_ws(' ',a.address_line_1,a.address_line_2,a.address_line_3,a.town) street,
-        case when e.source_product_id='ods/ephpsite' then 3 when r.record_namespace='cqc_location' then 2
-             when r.record_namespace='ods' then 0 else 1 end pref
-        from source_observation o join source_record r using(source_record_id)
-        join source_edition e using(source_edition_id)
-        left join source_name n on n.source_observation_id=o.source_observation_id and n.name_kind='primary'
-        left join source_address a on a.source_observation_id=o.source_observation_id
-        """)
-    db.execute("""create table selected as select * from profiles
-        where state='active' and kind in ('site','service','practice','service_base')
-        and coalesce(native_class_code,'') not like '%RO31%' and product <> 'ord/organisation'
-        qualify row_number() over(partition by rid order by pref,source_updated_date desc nulls last,
-            (norm is not null and pc is not null) desc,code,product,norm,pc,street,ordinal,label,nid,aid,oid)=1""")
-
-
 def organisations(db,w,enable_address):
-    sql = """select r.source_record_id rid,r.record_namespace ns,r.canonical_identifier code,
-            p.nid,p.label,p.norm,p.product,p.state,p.native_class_label,r.identity_basis
-            from source_record r left join profiles p on p.rid=r.source_record_id and p.kind='organisation'
-            where p.kind='organisation' or (r.source_record_id in
-            (select target_record_id from source_relationship where interpretation_kind<>'geography_of_source_record'))
-            qualify row_number() over(partition by r.source_record_id order by
-            case when p.state='active' then 0 else 1 end, p.nid is null,p.product,p.label,p.nid)=1"""
-    org = {r["rid"]:r for r in rows(db,sql)}
-    legal = defaultdict(set)
+    org = {r["rid"]:r for r in rows(db,"select * from organisation_profiles")}
+    legal = defaultdict(lambda:defaultdict(set))
     evidence = defaultdict(list)
     for r in rows(db,"""select distinct o.source_record_id rid,i.identifier_canonical code,i.source_identifier_id claim
           from source_identifier i join source_observation o using(source_observation_id)
           where o.record_state='active' and i.identifier_system='uk_companies_house'
           and i.identifier_canonical is not null"""):
-        legal[r["rid"]].add(r["code"])
+        legal[r["rid"]][r["code"]].add(r["claim"])
         evidence[r["code"]].append((r["rid"],r["claim"]))
     def grain(r):
-        if r["product"] in ("ods/etr","ods/wlhb","ods/niorg"):
+        role = normalise(r["provider_ownership"] or r["native_class_label"])
+        if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") or role in ("NHS BODY","LOCAL HEALTH BOARD"):
             return "public_nhs"
+        if role == "LOCAL AUTHORITY":
+            return "statutory_other"
         if legal[r["rid"]]:
             return "legal_provider"
         if r["product"] == "ods/ephp":
@@ -97,6 +74,9 @@ def organisations(db,w,enable_address):
     edges=[[],[]]
     def propose(level,a,b,reason,claims):
         if a != b:
+            if a > b:
+                a,b=b,a
+                claims=[({"left":"right","right":"left"}[s],role,table,claim) for s,role,table,claim in claims]
             edges[level].append((a,b,reason,claims))
     for bucket in evidence.values():
         by_owner=defaultdict(list)
@@ -105,12 +85,24 @@ def organisations(db,w,enable_address):
         for a,b in combinations(sorted(by_owner),2):
             propose(0,a,b,"qualified_identifier",[(s,"identity_claim","source_identifier",c)
                     for s,r in (("left",a),("right",b)) for c in by_owner[r]])
-    publics={r["code"]:r for r in org.values() if grain(r)=="public_nhs" and r["state"]=="active"}
+    publics={r["code"]:r for r in org.values() if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") and r["state"]=="active"}
+    current_names={r["rid"]:r["names"] for r in rows(db,"""select rid,count(distinct norm) names
+          from profiles where kind='organisation' and state='active' group by rid""")}
+    native_claims={oid:claim for oid,claim in db.execute("""select source_observation_id,min(source_identifier_id)
+        from source_identifier where identifier_role='native_id' group by 1""").fetchall()}
     for r in org.values():
         p=publics.get(r["code"])
-        if p and r["ns"]=="cqc_provider" and r["state"]=="active" and r["norm"] and r["norm"]==p["norm"]:
-            propose(0,r["rid"],p["rid"],"explicit_cross_reference",[
-                ("left","chosen_name","source_name",r["nid"]),("right","chosen_name","source_name",p["nid"])])
+        if p and r["ns"]=="cqc_provider" and r["state"]=="active":
+            claims=[(s,"identity_claim","source_identifier",native_claims[q["oid"]])
+                    for s,q in (("left",r),("right",p))]
+            claims.extend((s,"chosen_name","source_name",q["nid"]) for s,q in (("left",r),("right",p)) if q["nid"])
+            if (r["norm"] and r["norm"]==p["norm"] and current_names.get(r["rid"])==current_names.get(p["rid"])==1
+                    and not legal[r["rid"]] and grain(r) in ("public_nhs","unknown")):
+                propose(0,r["rid"],p["rid"],"legacy_validated_cross_reference",claims)
+            else:
+                decision(w,"organisation_identity_link",r["rid"],p["rid"],None,"withheld",
+                         "conflicting_identifier" if legal[r["rid"]] else "insufficient_evidence",
+                         LEGACY_NHS_RULE,claims)
     if enable_address:
         pairs=defaultdict(dict)
         for r in rows(db,"""select p.*,a.address_role,a.address_line_1,a.address_line_2,a.address_line_3,a.town
@@ -130,30 +122,47 @@ def organisations(db,w,enable_address):
                        for role,t,k in (("chosen_name","source_name","nid"),("chosen_address","source_address","aid"))])
     basis={}
     seen=set()
+    verified=set()
     for level in edges:
         proposed=Components(org)
         for r in org:
             proposed.join(r,graph.root(r))
         for a,b,_,_ in level:
             proposed.join(a,b)
-        conflicts={}
+        components={}
         for group in proposed.groups():
-            companies=set().union(*(legal[r] for r in group))
-            public={org[r]["code"] for r in group if grain(org[r])=="public_nhs"}
+            companies=set().union(*(legal[r].keys() for r in group))
+            public={org[r]["code"] for r in group if org[r]["ns"]=="ods" and grain(org[r]) in ("public_nhs","statutory_other")}
             grains={grain(org[r]) for r in group} - {"unknown"}
-            conflicts[proposed.root(group[0])]=len(companies)>1 or len(public)>1 or len(grains)>1
-        for a,b,reason,claims in level:
+            components[proposed.root(group[0])]=(group, len(companies)>1 or len(public)>1 or len(grains)>1)
+        for a,b,reason,claims in sorted(level,key=canonical):
             marker=(min(a,b),max(a,b),reason,canonical(claims))
             if marker in seen:
                 continue
             seen.add(marker)
-            veto=conflicts[proposed.root(a)]
+            group,veto=components[proposed.root(a)]
+            if veto:
+                claims = [*claims,
+                          *(("component","component_member","source_record",r) for r in group),
+                          *(("component","conflicting_claim","source_identifier",c)
+                            for r in group for ids in legal[r].values() for c in ids)]
+            rule=LEGACY_NHS_RULE if reason=="legacy_validated_cross_reference" else CONFLICT_RULE
             decision(w,"organisation_identity_link",a,b,None,"withheld" if veto else "accepted",
-                     "component_conflict" if veto else reason,ORG_RULE,claims)
+                     "component_conflict" if veto else reason,rule,claims,members(group))
             if not veto:
                 graph.join(a,b)
                 for r in (a,b):
-                    basis[r]=("verified_cross_reference" if reason=="explicit_cross_reference" else reason,claims[0][3])
+                    basis.setdefault(r,("verified_cross_reference" if reason=="legacy_validated_cross_reference" else reason,
+                                        claims[0][3]))
+                if reason=="legacy_validated_cross_reference":
+                    cqc=org[a] if org[a]["ns"]=="cqc_provider" else org[b]
+                    if cqc["oid"] not in verified:
+                        verified.add(cqc["oid"])
+                        w.add("source_identifier",source_identifier_id=key("si1",cqc["oid"],"Provider ID","ods",
+                                  cqc["code"],"same_record_cross_reference"),source_observation_id=cqc["oid"],
+                              source_field="Provider ID",identifier_system="ods",identifier_value=cqc["code"],
+                              identifier_canonical=cqc["code"],identifier_role="same_record_cross_reference",
+                              claim_basis="validated_source_rule",rule_version=LEGACY_NHS_RULE)
     ranks=["ods","cqc_provider","ciw_provider","care_inspectorate_provider","phs_health_board"]
     mapping={}
     for group in graph.groups():
@@ -162,7 +171,7 @@ def organisations(db,w,enable_address):
             return (ranks.index(ns) if ns in ranks else 8,org[r]["code"] or "",r)
         anchor=min(group,key=rank)
         kind=next((grain(org[r]) for r in sorted(group,key=rank) if grain(org[r])!="unknown"),"unknown")
-        named=[r for r in group if org[r]["nid"]]
+        named=[r for r in group if org[r]["nid"] and org[r]["state"]=="active"]
         def display_rank(r):
             source=org[r]
             preferred=source["ns"]=="ods" if kind in ("public_nhs","statutory_other") else source["ns"] in ranks[1:4]
@@ -170,11 +179,11 @@ def organisations(db,w,enable_address):
         best=org[min(named,key=display_rank)] if named else org[anchor]
         oid=key("org1","organisation-source-anchor-1",anchor)
         derived=org[anchor]["identity_basis"]=="derived_endpoint"
-        w.add("organisation",organisation_id=oid,organisation_name=best["label"] or f"{best['ns']}: {best['code']}",
-              name_basis="source_name" if named else "identifier_fallback",preferred_source_name_id=best["nid"],
+        w.add("organisation",organisation_id=oid,organisation_name=best["label"] if named else f"{best['ns']}: {best['code']}",
+              name_basis="source_name" if named else "identifier_fallback",preferred_source_name_id=best["nid"] if named else None,
               anchor_record_id=anchor,organisation_kind=kind,identity_status="conformed" if len(group)>1 else
               "unresolved_endpoint" if derived or not named else "source_specific",
-              organisation_name_group_key=key("ong1","name-norm-1",best["norm"]) if best["norm"] else None,
+              organisation_name_group_key=key("ong1","name-norm-1",best["norm"]) if named and best["norm"] else None,
               conformance_method_version=ORG_RULE,member_set_fingerprint=members(group),
               member_set_fingerprint_scheme="source-record-set-1")
         for r in group:
@@ -188,34 +197,37 @@ def organisations(db,w,enable_address):
 def locations(db,w,orgs):
     sites={r["rid"]:r for r in rows(db,"select * from selected")}
     graph=Components(sites)
-    ods={r["code"]:r for r in sites.values() if r["product"] in ("ods/ets","ods/ephpsite","ods/wlhbsite")}
     parents=defaultdict(set)
-    for r in rows(db,"""select distinct subject_record_id rid,target_record_id target
+    parent_claims=defaultdict(set)
+    for r in rows(db,"""select distinct subject_record_id rid,target_record_id target, assertion_id
                        from source_relationship join selected on subject_observation_id=oid
                        where interpretation_kind in ('operator_of_source_record','registered_provider_of_source_record')"""):
         if r["target"] in orgs:
             parents[r["rid"]].add(orgs[r["target"]])
+            parent_claims[r["rid"]].add(r["assertion_id"])
     candidates=defaultdict(list)
-    for r in rows(db,"""select s.rid,s.code,i.identifier_value,i.source_identifier_id claim,
-        i.identifier_role from selected s join source_identifier i on i.source_observation_id=s.oid
-        where s.ns='cqc_location' and i.identifier_role in ('native_id','same_record_cross_reference')
-        qualify dense_rank() over(partition by s.rid order by (identifier_role='same_record_cross_reference') desc)=1"""):
-        target=ods.get(r["identifier_value"].upper().strip())
-        if target:
-            candidates[target["rid"]].append(r)
+    for r in rows(db,"select * from site_identity_candidates order by target,rid,claim"):
+        candidates[r["target"]].append(r)
     site_basis={}
     for a,links in candidates.items():
         explicit=[r for r in links if r["identifier_role"]=="same_record_cross_reference"]
         for link in links:
             b=link["rid"]
             direct=link in explicit
-            ambiguous=len(explicit)>1 if direct else len(links)>1
-            accepted=not ambiguous and (direct or bool(parents[a] & parents[b]))
+            ambiguous=(link["observation_conflict"] or link["target_conflict"] or
+                       (len(explicit)>1 if direct else len(links)>1))
+            compatible=link["kind"]=="service"
+            shared_parent=bool(parents[a] and parents[a]==parents[b] and len(parents[a])==1)
+            accepted=compatible and not ambiguous and (direct or shared_parent)
             reason=("explicit_cross_reference" if direct else "legacy_validated_cross_reference") if accepted else (
-                "ambiguous_target" if ambiguous else "insufficient_evidence")
+                "ambiguous_target" if ambiguous else "incompatible_grain" if not compatible else "insufficient_evidence")
+            evidence=[("left","identity_claim","source_identifier",link["target_claim"]),
+                      ("right","identity_claim","source_identifier",link["claim"])]
+            if not direct:
+                evidence.extend((s,"supporting_assertion","source_relationship",claim)
+                                for s,r in (("left",a),("right",b)) for claim in parent_claims[r])
             decision(w,"location_identity_link",a,b,None,"accepted" if accepted else "ambiguous" if ambiguous else "withheld",
-                     reason,SITE_RULE,[("left","component_member","source_record",a),
-                                       ("right","identity_claim","source_identifier",link["claim"])])
+                     reason,SITE_RULE,evidence)
             if accepted:
                 graph.join(a,b)
                 site_basis[b]="source_cross_reference" if direct else reason
@@ -239,7 +251,11 @@ def locations(db,w,orgs):
         pc=rep["pc"] if complete else None
         reason=None
         if not complete:
-            reason="missing_name" if not rep["norm"] else "invalid_postcode" if rep["postcode_status"]=="invalid" else "missing_postcode"
+            have_name=any(sites[r]["norm"] for r in records)
+            have_postcode=any(sites[r]["pc"] for r in records)
+            invalid=any(sites[r]["postcode_status"]=="invalid" for r in records)
+            reason=("no_complete_pair" if have_name and have_postcode else "missing_name" if not have_name
+                    else "invalid_postcode" if invalid else "missing_postcode")
         w.add("location_group",location_group_id=gid,display_name=rep["label"] or f"{rep['ns']}: {rep['code']}",
               grouping_name_normalised=rep["norm"] if complete else None,grouping_postcode_compact=pc,
               display_postcode=pc[:-3]+" "+pc[-3:] if pc else None,grouping_source_name_id=rep["nid"] if complete else None,
@@ -264,7 +280,7 @@ def locations(db,w,orgs):
 
 
 def resolve(db, enable_address=False):
-    prepare(db)
+    selection_stages(db)
     writer=Writer(db)
     mapping=organisations(db,writer,enable_address)
     locations(db,writer,mapping)

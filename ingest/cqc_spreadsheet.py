@@ -73,15 +73,15 @@ def _element_text(element: ET.Element, parts: list[str]) -> None:
 def _cell_text(cell: ET.Element) -> str:
     dated = cell.get(OFFICE + "date-value")
     if dated:
-        return dated[:10]
+        return dated
     paragraphs: list[str] = []
     for paragraph in cell.iter(TEXT + "p"):
         parts: list[str] = []
         _element_text(paragraph, parts)
         paragraphs.append("".join(parts))
     if paragraphs:
-        return "\n".join(paragraphs).strip()
-    return (cell.get(OFFICE + "value") or "").strip()
+        return "\n".join(paragraphs)
+    return cell.get(OFFICE + "value") or ""
 
 
 def _row_values(row: ET.Element) -> list[str]:
@@ -110,8 +110,7 @@ def convert_locations(source: Path, dest: Path, columns: dict[str, str]) -> int:
     written = 0
     with zipfile.ZipFile(source) as bundle, bundle.open("content.xml") as handle:
         with dest.open("w", newline="", encoding="utf-8") as outfile:
-            writer = csv.DictWriter(outfile, fieldnames=list(columns))
-            writer.writeheader()
+            writer = None
             selected = False
             header_index: dict[str, int] | None = None
             for event, elem in ET.iterparse(handle, events=("start", "end")):
@@ -122,18 +121,21 @@ def convert_locations(source: Path, dest: Path, columns: dict[str, str]) -> int:
                     values = _row_values(elem)
                     if header_index is None:
                         if values and _is_location_sheet(values) and written == 0:
-                            header_index = {name: index for index, name in enumerate(values)}
+                            header_index = {name.strip().casefold(): index for index, name in enumerate(values)}
+                            present = [key for key, label in columns.items() if label.casefold() in header_index]
+                            writer = csv.DictWriter(outfile, fieldnames=present)
+                            writer.writeheader()
                             selected = True
                     elif selected:
                         row = {
-                            key: values[header_index[label]].strip()
-                            if label in header_index and header_index[label] < len(values)
+                            key: values[header_index[label.casefold()]]
+                            if label.casefold() in header_index and header_index[label.casefold()] < len(values)
                             else ""
-                            for key, label in columns.items()
+                            for key, label in columns.items() if label.casefold() in header_index
                         }
                         location_id = row.get("cqc_location_id")
                         # The sheet repeats its header. That row is not a location.
-                        if location_id and location_id != columns["cqc_location_id"]:
+                        if location_id and location_id.strip() not in ("", columns["cqc_location_id"]):
                             writer.writerow(row)
                             written += 1
                     elem.clear()

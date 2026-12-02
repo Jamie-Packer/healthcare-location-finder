@@ -86,7 +86,9 @@ def export(db,work,out,manifest,diff):
         files[name]=csvdir/name
         manifest["metadata"][name]=asset(files[name])
     cache=work/"cache"
-    write_zip(out/"source-cache.zip",{p.relative_to(cache).as_posix():p for p in cache.rglob("*") if p.is_file()})
+    cache_files = {p.relative_to(cache).as_posix():p for p in cache.rglob("*") if p.is_file()}
+    manifest["cache_members"] = {name:asset(path) for name,path in cache_files.items()}
+    write_zip(out/"source-cache.zip",cache_files)
     manifest["assets"]["source-cache.zip"]=asset(out/"source-cache.zip")
     write_json(out/"manifest.json",manifest)
     files["manifest.json"]=out/"manifest.json"

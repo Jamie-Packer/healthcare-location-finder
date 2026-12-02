@@ -2,21 +2,37 @@
 
 from collections import Counter
 import csv
-import hashlib
-from pathlib import Path
+from shutil import copyfile
 
 from .identity import calendar, canonical, checksum, identifier, key, normalise, postcode
-from .products import PRODUCTS, PROVIDER_FIELDS, SEEDS, properties, read_product
+from .products import PROVIDER_FIELDS, PROJECTION_VERSION, SEEDS, properties, read_projection, project_file, source_field
 
 PUBLISHERS = dict(ods="NHS England", cqc="Care Quality Commission", ciw="Care Inspectorate Wales",
                   care_inspectorate="Care Inspectorate", phs="Public Health Scotland", rqia="RQIA",
                   maintained="Maintained Northern Ireland hospital list")
 PROVIDERS = {"cqc": ("provider_id","cqc_provider"), "ciw": ("provider_urn","ciw_provider"),
              "care_inspectorate": ("provider_id","care_inspectorate_provider")}
-ATTRIBUTES = set("role primary_role service_subtype primary_category care_home sector category practice_type combined_service combined_case checked_on council_name local_authority local_authority_name region_name provider_type provider_ownership health_board_name council_code conditions_code".split())
+ATTRIBUTES = set("role primary_role record_class service_subtype primary_category care_home sector category practice_type combined_service combined_case checked_on council_name local_authority local_authority_name region_name provider_type provider_ownership health_board_name council_code high_level_geography max_approved_places domiciliary_area".split())
 ADDRESSES = ("address_1","address_2","address_3","town","postcode","country_name","uprn","address_text")
 ADDRESS_COLS = ("address_line_1","address_line_2","address_line_3","town","postcode","country_name","uprn","address_text")
 RULE = "register-interpretation-1"
+DATE_FIELDS = {
+    "legal_start":"legal_start_date", "legal_end":"legal_end_date",
+    "operational_start":"operational_start_date", "operational_end":"operational_end_date",
+    "registered_on":"registration_start_date", "valid_from":"registration_start_date",
+    "valid_to":"registration_end_date", "provider_registered_on":"registration_start_date",
+    "updated":"source_updated_date",
+}
+PROVIDER_PLACEHOLDERS = {"N A","NA","UNKNOWN","NOT AVAILABLE","NOT RECORDED","NOT APPLICABLE"}
+
+
+def field_registry(product):
+    prefix = product.split("/")[0]
+    if prefix == "rqia":
+        return "Provider"
+    if prefix in PROVIDERS:
+        return source_field(product,PROVIDERS[prefix][0])
+    return None
 
 
 def native(namespace, value):
@@ -28,7 +44,7 @@ def text(value):
 
 
 def category(product, kind, row, mapping):
-    if kind == "organisation":
+    if kind not in ("site","practice","service","service_base"):
         return None
     if kind == "practice":
         return "gp"
@@ -54,7 +70,7 @@ class Facts:
         self.records = set()
         self.coverage = []
         self.seen_assertions = set()
-        self.observations = {}
+        self.observations = Counter()
         with (SEEDS/"service_type_map.csv").open() as handle:
             self.categories = {(r["source"],r["category"]):r["service_type"].replace(" ","_")
                                for r in csv.DictReader(handle)}
@@ -74,31 +90,61 @@ class Facts:
 
     def observe(self, rid, ns, row, id_field, kind, origin="independent_record"):
         primary = "provider_name" if origin == "embedded_endpoint" else "name"
-        dates = {"legal_start":"legal_start_date","legal_end":"legal_end_date",
-                 "registered_on":"registration_start_date","valid_from":"registration_start_date",
-                 "valid_to":"registration_end_date","provider_registered_on":"registration_start_date"}
-        scalar = {target:calendar(row[k]) for k,target in dates.items() if text(row.get(k))}
+        scalar = {target:calendar(row[k]) for k,target in DATE_FIELDS.items() if text(row.get(k))}
         label = next((row[k] for k in ("service_type","category","primary_category","provider_type") if text(row.get(k))), None)
         status = text(row.get("status")) or text(row.get("dormant"))
-        past = ("deactivated" in self.product or row.get("dormant") == "Y" or
-                (status or "").upper() in ("CLOSED","INACTIVE") or
+        past = ((kind != "organisation" and "deactivated" in self.product) or row.get("dormant") == "Y" or
+                (status or "").strip().upper() in ("CLOSED","INACTIVE","CANCELLED","DEACTIVATED","ARCHIVED") or
                 any(v and v <= self.evaluation for k,v in scalar.items() if k.endswith("end_date")))
         future = any(v and v > self.evaluation for k,v in scalar.items() if k.endswith("start_date"))
-        active = not (past or future)
         mapped = category(self.product, kind, row, self.categories)
-        names = [(k,typ,row[k]) for k,typ in [(primary,"primary"),("alternative","alternative"),
-                 ("brand_name","brand"),("known_as","known_as")] if text(row.get(k))]
-        ids = [(k,issuer,row[k],role) for k,issuer,role in [
+        if mapped == "home_care" and kind == "service":
+            kind = "service_base"
+        state = "inactive" if past or future else "active"
+        scope = "explicit" if status or (past and "deactivated" not in self.product) or future else "product_scope"
+        if self.product.startswith("ord/") and not status and not (past or future):
+            state, scope = "unknown","not_supplied"
+        if origin == "embedded_endpoint" and "deactivated" in self.product:
+            state, scope = "unknown","not_supplied"
+        def field(k):
+            if self.product.startswith("ord/"):
+                return {"code":"OrgId.extension","name":"Name","updated":"LastChangeDate",
+                        "record_class":"orgRecordClass","role":"Roles.Role.id"}.get(k,k)
+            return source_field(self.product,k)
+        preferred = "alternative" if self.product == "ods/npraccur" and text(row.get("alternative")) else primary
+        names = [(field(k),"primary" if k==preferred else role,0,row[k]) for k,role in (
+            (primary,"alternative"),("alternative","alternative"),("brand_name","brand"),("known_as","known_as")
+        ) if text(row.get(k))]
+        ids = [(field(k),issuer,row[k],role) for k,issuer,role in [
             (id_field,ns,"native_id"),("ods_code","ods","same_record_cross_reference"),
             ("company_number","uk_companies_house","legal_registration"),
             ("charity_number",ns+"_charity_unspecified","other")] if text(row.get(k))]
         addr = {k:text(row.get(k)) for k in ADDRESSES}
-        role = "provider_contact" if kind == "organisation" else "service_location"
-        field = "provider_address" if role == "provider_contact" else "service_address"
-        attrs = [(k,row[k]) for k in sorted(row) if k in ATTRIBUTES or k in dates or k in
-                 ("operator","commissioner","health_board_code","provider_field")]
-        content = [ns, row.get(id_field), [row.get(k) for k in ("role","service_type","category","primary_category","status","dormant")],
-                   sorted(names), sorted(ids), [[role,field,*addr.values()]] if any(addr.values()) else [], attrs]
+        role = "provider_contact" if kind == "organisation" else "service_base" if kind == "service_base" else "service_location"
+        if self.product.startswith("ord/"):
+            address_field = "GeoLoc.Location"
+        elif kind=="organisation" and origin=="embedded_endpoint":
+            address_field = field("provider_address_1")
+        else:
+            address_field = field("address_1")
+        address_claims = [(address_field,role,0,*addr.values())] if any(addr.values()) else []
+        for ordinal, secondary in enumerate((row.get("other_service_postcodes") or "").splitlines()):
+            address_claims.append((field("other_service_postcodes"),"other_service_location",ordinal,
+                                   None,None,None,None,secondary,None,None,None))
+        retained = ATTRIBUTES | DATE_FIELDS.keys() | {"operator","operator_legal_start","operator_legal_end","commissioner","health_board_code"}
+        attrs = [(field(k),k,0,"datetime" if k in DATE_FIELDS and text(row[k]) and len(row[k])>10 else
+                  "date" if k in DATE_FIELDS or k in ("operator_legal_start","operator_legal_end","checked_on") else
+                  "integer" if k=="max_approved_places" else "text",row[k])
+                 for k in row if k in retained]
+        attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if not text(row[k])
+                     and k in {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"})
+        if "provider_field" in row:
+            attrs.append((field_registry(self.product),"provider_field",0,"reference",row["provider_field"]))
+        for ordinal, native_role in enumerate(row.get("native_roles",())):
+            attrs.append(("Roles.Role","native_role",ordinal,"reference",canonical(native_role)))
+        content = [ns, identifier(ns,row[id_field]) if text(row.get(id_field)) else None,
+                   [row.get(k) for k in ("record_class","role","service_type","category","primary_category","status","dormant",*DATE_FIELDS)],
+                   sorted(names,key=canonical), sorted(ids,key=canonical), sorted(address_claims,key=canonical), sorted(attrs,key=canonical)]
         oid = key("so1",rid,self.edition,checksum(content))
         if oid in self.observations:
             self.observations[oid] += 1
@@ -106,76 +152,84 @@ class Facts:
         self.observations[oid] = 1
         self.w.add("source_observation", source_observation_id=oid, source_record_id=rid,
                    source_edition_id=self.edition,observation_origin=origin,source_locator=self.locator,
-                   occurrence_count=1,record_kind=kind,native_class_code=text(row.get("role")),
-                   native_class_label=label,native_status=status,record_state="active" if active else "inactive",
-                   state_basis="explicit" if status or past and "deactivated" not in self.product else "product_scope",
+                   occurrence_count=1,record_kind=kind,native_class_code=text(row.get("role")) or text(row.get("record_class")),
+                   native_class_label=label,native_status=status,record_state=state,state_basis=scope,
                    service_category=mapped,service_category_rule="service-category-1" if mapped else None, **scalar)
-        for k,typ,value in names:
-            self.w.add("source_name",source_name_id=key("sn1",oid,k,"0",value),source_observation_id=oid,
-                       source_field=k,name_kind=typ,ordinal=0,name_text=value,name_normalised=normalise(value),
+        for k,typ,ordinal,value in names:
+            self.w.add("source_name",source_name_id=key("sn1",oid,k,str(ordinal),value),source_observation_id=oid,
+                       source_field=k,name_kind=typ,ordinal=ordinal,name_text=value,name_normalised=normalise(value),
                        normalisation_version="name-norm-1")
         for k,issuer,value,typ in ids:
             self.w.add("source_identifier",source_identifier_id=key("si1",oid,k,issuer,value,typ),
                        source_observation_id=oid,source_field=k,identifier_system=issuer,identifier_value=value,
                        identifier_canonical=identifier(issuer,value),identifier_role=typ,claim_basis="source_asserted")
-        if any(addr.values()):
-            compact = postcode(addr["postcode"])
-            pc_state = "usable_shape" if compact else "invalid" if addr["postcode"] else "missing"
-            self.w.add("source_address",source_address_id=key("sa1",oid,role,field,"0"),
-                       source_observation_id=oid,source_field=field,address_role=role,ordinal=0,
-                       **dict(zip(ADDRESS_COLS,addr.values())),postcode_compact=compact,postcode_status=pc_state,
+        for path,kind,ordinal,*values in address_claims:
+            address = dict(zip(ADDRESS_COLS,values))
+            compact = postcode(address["postcode"])
+            pc_state = "usable_shape" if compact else "invalid" if address["postcode"] else "missing"
+            self.w.add("source_address",source_address_id=key("sa1",oid,kind,path,str(ordinal)),
+                       source_observation_id=oid,source_field=path,address_role=kind,ordinal=ordinal,
+                       **address,postcode_compact=compact,postcode_status=pc_state,
                        postcode_lookup_outcome="not_attempted" if compact else pc_state,
                        postcode_lookup_rule="nspl-1")
-        for k,value in attrs:
-            self.w.add("source_attribute",source_attribute_id=key("st1",oid,k,"0"),
-                       source_observation_id=oid,source_field=k,attribute_key=k,ordinal=0,value_type="text",
+        for path,name,ordinal,typ,value in attrs:
+            self.w.add("source_attribute",source_attribute_id=key("st1",oid,path,str(ordinal)),
+                       source_observation_id=oid,source_field=path,attribute_key=name,ordinal=ordinal,value_type=typ,
                        value_text=text(value),value_presence="value" if text(value) else "supplied_blank")
         return oid
 
-    def relationship(self, rid, oid, target, field, code, meaning, target_obs=None, single=False, ended=False):
-        bucket = key("ac1","endpoint-field-bucket-1",self.product,rid,target,code,field)
-        aid = key("as1",self.edition,rid,target,field,code,oid,target_obs)
+    def relationship(self, rid, oid, target, field, code, meaning, target_obs=None, single=False, ended=False, dates=None):
+        dates = dates or {}
+        path = field_registry(self.product) if single else source_field(self.product,field)
+        bucket = key("ac1","endpoint-field-bucket-1",self.product,rid,target,code,path)
+        retained = canonical([code,path,sorted(dates.items()),"inactive" if ended else None])
+        aid = key("as1",self.edition,rid,target,field,checksum(retained))
         if aid in self.seen_assertions:
             return
         self.seen_assertions.add(aid)
         self.w.add("source_relationship",assertion_id=aid,source_edition_id=self.edition,subject_record_id=rid,
                    target_record_id=target,subject_observation_id=oid,target_observation_id=target_obs,
                    assertion_comparison_key=bucket,assertion_comparison_scheme="endpoint-field-bucket-1",
-                   source_field_key=key("fs1",self.product,rid,field) if single else None,
-                   source_field=field,native_relation_code=code,assertion_state="inactive" if ended else "active",
+                   source_field_key=key("fs1",self.product,rid,path) if single else None,
+                   source_field=path,native_relation_code=code,assertion_state="inactive" if ended else "active",
+                   native_relation_label={"RE4":"IS COMMISSIONED BY","RE6":"IS OPERATED BY"}.get(code),
                    state_basis="product_scope",source_locator=self.locator,interpretation_kind=meaning,
-                   interpretation_rule=RULE)
+                   interpretation_rule=RULE,**{field:calendar(value) for field,value in dates.items()})
 
-    def product_rows(self, root, product, cache):
+    def product_rows(self, root, product, cache, source=None, metadata=None):
         self.product = product
         self.observations.clear()
         self.seen_assertions.clear()
         id_field, ns, kind, country = properties(product)
         prefix = product.split("/")[0]
-        # Spool only approved fields. Physical order is useful provenance, outside content identity.
+        # Physical locators are provenance. Compared editions use the
+        # canonical multiset of projected native facts.
         path = cache / (product + ".jsonl")
         path.parent.mkdir(parents=True,exist_ok=True)
+        if source:
+            copyfile(source, path)
+        else:
+            project_file(root, product, path)
+        metadata = metadata or {}
         counts = Counter()
-        with path.open("w",encoding="utf-8",newline="\n") as out:
-            for locator,row in read_product(root,product):
-                pairs = sorted(row.items())
-                counts[checksum(pairs)] += 1
-                out.write(canonical([locator,pairs])+"\n")
+        for _, row in read_projection(path, product):
+            counts[checksum(sorted(row.items()))] += 1
         if not counts:
             raise ValueError(f"Empty catalogue product {product}")
         hash_value = checksum(sorted(counts.items()))
-        self.edition = key("se1",product,"public-fields-2",hash_value)
+        self.edition = key("se1",product,PROJECTION_VERSION,hash_value)
         self.w.add("source_edition",source_edition_id=self.edition,source_product_id=product,
-                   projection_version="public-fields-2",publisher=PUBLISHERS[prefix],content_sha256=hash_value,
-                   source_format="maintained_csv" if prefix=="maintained" else "csv")
-        self.coverage.append(dict(product=product,country=country,rows=sum(counts.values()),sha256=hash_value,
-                                  projection_version="public-fields-2",state="included"))
-        import json
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                locator,pairs = json.loads(line)
-                self.locator = f"row:{locator}"
-                self.consume(dict(pairs), id_field, ns, kind, prefix)
+                   projection_version=PROJECTION_VERSION,publisher=PUBLISHERS[prefix],content_sha256=hash_value,
+                   source_format="maintained_csv" if prefix=="maintained" else "ods" if prefix=="cqc" else
+                   "xlsx" if prefix=="rqia" else "csv",
+                   source_url=metadata.get("source_url"), licence_url=metadata.get("licence_url"),
+                   published_date=calendar(metadata.get("published_date")))
+        self.coverage.append({**metadata, "product":product,"country":country,"rows":sum(counts.values()),
+                              "sha256":hash_value,"projection_version":PROJECTION_VERSION,
+                              "state":metadata.get("state","included")})
+        for locator, row in read_projection(path, product):
+            self.locator = f"row:{locator}"
+            self.consume(row, id_field, ns, kind, prefix)
         self.w.flush()
         repeats = [(n,o) for o,n in self.observations.items() if n>1]
         if repeats:
@@ -189,8 +243,9 @@ class Facts:
         rid = self.record(ns,row[id_field])
         provider = {k:v for k,v in row.items() if k in PROVIDER_FIELDS}
         owner = {k:v for k,v in row.items() if k not in PROVIDER_FIELDS}
-        if prefix == "rqia" and "provider_name" in row:
-            owner["provider_field"] = row["provider_name"]
+        provider_field = "provider_name" if prefix=="rqia" else PROVIDERS.get(prefix,(None,None))[0]
+        if provider_field in row:
+            owner["provider_field"] = row[provider_field]
         if "address_4" in row and not owner.get("town"):
             owner["town"] = row["address_4"]
         oid = self.observe(rid,ns,owner,id_field,kind)
@@ -198,23 +253,27 @@ class Facts:
                                    ("commissioner","RE4","commissioner_of_source_record"),
                                    ("trust_code",None,"operator_of_source_record")):
             if text(row.get(field)):
-                self.relationship(rid,oid,self.record("ods",row[field]),field,code,meaning)
+                dates = ({f"legal_{edge}_date":row.get(f"operator_legal_{edge}") for edge in ("start","end")}
+                         if field=="operator" and self.product=="ods/epraccur" else None)
+                self.relationship(rid,oid,self.record("ods",row[field]),field,code,meaning,dates=dates)
         area = text(row.get("health_board_code")) or text(row.get("health_board_name"))
         if area:
             field = "health_board_code" if text(row.get("health_board_code")) else "health_board_name"
             target = self.record("area_scotland_"+field,area)
             self.relationship(rid,oid,target,field,None,"geography_of_source_record")
+        if area := text(row.get("high_level_geography")):
+            self.relationship(rid,oid,self.record("area_ni_lcg",area),"high_level_geography",None,"geography_of_source_record")
         if prefix in PROVIDERS:
             field,pns = PROVIDERS[prefix]
             if not text(provider.get(field)):
                 return
             target = self.record(pns,provider[field])
-        elif prefix == "rqia" and normalise(provider.get("provider_name")) not in (None,"N A","UNKNOWN","NOT AVAILABLE"):
+        elif prefix == "rqia" and normalise(provider.get("provider_name")) not in {None,*PROVIDER_PLACEHOLDERS}:
             field,pns="Provider","rqia_provider_endpoint"
             target=self.record(pns,provider["provider_name"],rid,field)
         else:
             return
-        for k in ("address_1","address_2","town","postcode"):
+        for k in ("address_1","address_2","address_3","town","postcode"):
             if "provider_"+k in provider:
                 provider[k]=provider.pop("provider_"+k)
         target_obs=self.observe(target,pns,provider,field,"organisation","embedded_endpoint")

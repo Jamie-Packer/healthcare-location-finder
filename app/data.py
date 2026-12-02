@@ -82,7 +82,7 @@ def cached_binding(db):
 
 def from_binding(cache, repo, raw):
     pointer = parse_pointer(raw)
-    root = cache / pointer["manifest_sha256"]
+    root = cache / pointer["manifest_sha256"][:24]
     m = bound_manifest((root / "manifest.json").read_bytes(), pointer)
     return Catalogue(root, m, pointer["manifest_sha256"], pointer["immutable_release_tag"], repo)
 
@@ -101,7 +101,9 @@ def update(cache, repo, session):
                 raw = scratch.read_bytes()
                 _, high_water = cached_binding(db)
                 pointer = parse_pointer(raw, high_water)
-                root = cache / pointer["manifest_sha256"]
+                # Short local directory names also work with Windows cache
+                # roots. The full manifest digest is verified on every bind.
+                root = cache / pointer["manifest_sha256"][:24]
                 root.mkdir(exist_ok=True)
                 manifest_path = root / "manifest.json"
                 try:
@@ -125,7 +127,7 @@ def update(cache, repo, session):
                 db.execute("insert or replace into channel values (1,?)", (raw,))
                 db.commit()
                 return from_binding(cache, repo, raw)
-        except READ_ERRORS:
+        except READ_ERRORS as failure:
             db.rollback()
             try:
                 raw, _ = cached_binding(db)
@@ -137,7 +139,7 @@ def update(cache, repo, session):
                     return replace(catalogue, stale=True)
             except READ_ERRORS:
                 pass
-            raise ReleaseUnavailable("The reference catalogue is currently unavailable.") from None
+            raise ReleaseUnavailable("The reference catalogue is currently unavailable.") from failure
 
 
 @st.cache_resource(ttl=300, show_spinner="Checking the reference catalogue…")

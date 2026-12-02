@@ -1,14 +1,13 @@
 """Build source staging in a dedicated candidate database."""
 
-from datetime import date
-from pathlib import Path
 import json
+import shutil
 import duckdb
 
 from ingest.download import sha256_file
 from . import schema
-from .identity import key, normalise, canonical
-from .products import PRODUCTS
+from .identity import calendar, key, normalise
+from .products import LOOKUPS, LOOKUP_VERSION, PRODUCTS, projection_path
 from .facts import Facts
 from .storage import Writer, literal
 
@@ -23,10 +22,12 @@ def connect(path):
     return db
 
 
-def geography(db, root, cache, facts):
-    import shutil
-    for name in ["ons/postcodes","phs/council_board", *["ons/names/"+k for k in ("CTRY","CTY","RGN","LAD","ICB","SICBL")]]:
+def geography(db, root, cache, facts, projected, acquisitions):
+    for name in LOOKUPS:
+        metadata = acquisitions.get(name, {})
         path = root / (name+".csv")
+        if projected and metadata.get("state") == "cached":
+            path = projected / projection_path(name)
         if name == "ons/postcodes" and not path.exists():
             path = path.with_suffix(".parquet")
         table = name.split("/")[-1]
@@ -39,13 +40,19 @@ def geography(db, root, cache, facts):
         dest = cache / (name+".parquet")
         dest.parent.mkdir(parents=True,exist_ok=True)
         db.execute(f"copy (select * from geo_{table} order by all) to {literal(dest)} (format parquet)")
-        digest = sha256_file(dest)
-        eid = key("se1",name,"lookup-1",digest)
-        facts.w.add("source_edition",source_edition_id=eid,source_product_id=name,projection_version="lookup-1",
+        # Stable ordered UTF-8 content, separate from the physical Parquet byte digest.
+        projection = dest.with_suffix(".facts")
+        db.execute(f"copy (select to_json(row({fields})) as fact from geo_{table} order by fact) to {literal(projection)} (format csv, header false)")
+        digest = sha256_file(projection)
+        projection.unlink()
+        eid = key("se1",name,LOOKUP_VERSION,digest)
+        facts.w.add("source_edition",source_edition_id=eid,source_product_id=name,projection_version=LOOKUP_VERSION,
                     publisher="Public Health Scotland" if name.startswith("phs") else "Office for National Statistics",
-                    content_sha256=digest,source_format="parquet")
-        facts.coverage.append(dict(product=name,sha256=digest,state="included",projection_version="lookup-1",
-                                   rows=db.execute(f"select count(*) from geo_{table}").fetchall()[0][0]))
+                    content_sha256=digest,source_format="parquet", source_url=metadata.get("source_url"),
+                    licence_url=metadata.get("licence_url"), published_date=calendar(metadata.get("published_date")))
+        facts.coverage.append({**metadata, "product":name,"sha256":digest,"state":metadata.get("state","included"),
+                               "projection_version":LOOKUP_VERSION,
+                               "rows":db.execute(f"select count(*) from geo_{table}").fetchall()[0][0]})
         if table == "postcodes":
             db.execute("""update source_address set postcode_lookup_rule='nspl-1',
                        postcode_lookup_source_edition_id=?,postcode_lookup_outcome='unmatched'
@@ -55,23 +62,29 @@ def geography(db, root, cache, facts):
                        from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
 
 
-def stage(db, raw, work, evaluation, bridge_path=None):
+def stage(db, raw, work, evaluation, bridge_path=None, *, projected=None, acquisitions=None):
     from . import bridge
+    acquisitions = acquisitions or {}
     schema.create_tables(db)
     writer = Writer(db)
     facts = Facts(writer,evaluation)
     cache = work/"cache"
     for product in PRODUCTS:
+        metadata = acquisitions.get(product, {})
+        if metadata.get("state") == "omitted":
+            facts.coverage.append({**metadata, "product":product,"rows":0})
+            continue
         print("Staging",product,flush=True)
-        facts.product_rows(raw,product,cache)
-    codes=bridge.universe(raw)
+        candidates = (projected / projection_path(product)) if projected else None
+        source = candidates if candidates and candidates.exists() else None
+        facts.product_rows(raw,product,cache,source,metadata)
+    codes=bridge.universe(raw, cache / projection_path("ods/wlhbsite"), evaluation)
     entries=bridge.load(bridge_path,codes) if bridge_path else {}
     ledger=bridge.ledger(codes,entries,evaluation)
     bridge.include(facts,ledger,entries)
     if bridge_path:
-        import shutil
         shutil.copyfile(bridge_path,cache/"ord-artifact.json")
     (work/"acquisition_status.json").write_text(json.dumps(ledger,indent=2),encoding="utf-8")
-    geography(db,raw,cache,facts)
+    geography(db,raw,cache,facts,projected,acquisitions)
     writer.flush()
     (work/"coverage.json").write_text(json.dumps(facts.coverage,indent=2),encoding="utf-8")

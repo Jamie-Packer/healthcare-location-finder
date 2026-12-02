@@ -1,4 +1,21 @@
 {
   "repo": "Jamie-Packer/healthcare-location-finder",
-  "tag": "data-latest"
+  "tag": "data-latest",
+  "v1_migration": {
+    "tag": "data-20261130T150816Z-b4eca6c",
+    "assets": {
+      "location-reference-bundle.zip": {
+        "bytes": 57085520,
+        "sha256": "11a1da9800a6d3e588f885c899e1c0c7e23511263b5f69efbf5048b5adc8a7a0"
+      },
+      "location-reference-bundle.zip.sha256": {
+        "bytes": 96,
+        "sha256": "359d34fa645ac72105074e617adf75b2415d5c11ac9918b25c3e38c42ade3fe5"
+      },
+      "source-cache.zip": {
+        "bytes": 22395493,
+        "sha256": "2c3def6d6deccd5ee9764cc68e171b41783b308b56cf9b2c4f794026f2cd8599"
+      }
+    }
+  }
 }

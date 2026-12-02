@@ -1,0 +1,9 @@
+name: reference_v2
+version: "2.0.0"
+config-version: 2
+profile: reference_v2
+model-paths: ["models"]
+test-paths: ["tests"]
+models:
+  reference_v2:
+    +materialized: view

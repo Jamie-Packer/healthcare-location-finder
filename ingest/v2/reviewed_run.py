@@ -1,0 +1,28 @@
+"""Validate a cross-run preparation artifact before a manual promotion."""
+
+from datetime import datetime, timezone
+import os
+import re
+
+from .github import GitHub
+from .release_io import repository
+
+
+def check(api, run_id, artifact, branch):
+    if not re.fullmatch(r"[1-9]\d*", run_id) or not re.fullmatch(r"reference-v2-r"+run_id+r"-a[1-9]\d*", artifact):
+        raise ValueError("Use the exact prepare run and attempt artifact")
+    completed = api.request("GET",f"/actions/runs/{run_id}")
+    workflow = api.request("GET","/actions/workflows/refresh.yml")
+    if (completed["workflow_id"]!=workflow["id"] or completed["path"]!=".github/workflows/refresh.yml"
+            or completed["head_branch"]!=branch or completed["head_repository"]["full_name"].lower()!=api.repo.lower()
+            or completed["status"]!="completed" or completed["conclusion"]!="success"):
+        raise ValueError("The preparation run is outside the configured successful publisher workflow")
+    record = api.request("GET",f"/actions/runs/{run_id}/artifacts",params={"name":artifact})["artifacts"]
+    if len(record)!=1 or record[0]["name"]!=artifact or record[0]["expired"] or (
+            datetime.fromisoformat(record[0]["expires_at"])<=datetime.now(timezone.utc)):
+        raise ValueError("The selected prepared artifact is unavailable")
+
+
+if __name__ == "__main__":
+    api = GitHub(repository(),os.environ["GH_TOKEN"])
+    check(api,os.environ["RUN_ID"],os.environ["ARTIFACT"],os.environ["PUBLISHER_BRANCH"])

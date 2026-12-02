@@ -111,11 +111,12 @@ def apply_download(
     item: RemoteFile,
     refresh: bool,
     minimum: int,
+    raw: Path | None = None,
 ) -> RemoteFile:
     digest, size, etag, modified = download_file(
         session,
         item.url,
-        RAW / item.key,
+        (raw or RAW) / item.key,
         minimum,
         refresh,
     )
@@ -126,18 +127,19 @@ def apply_download(
     return item
 
 
-def prepare_cqc_file(key: str, refresh: bool) -> None:
+def prepare_cqc_file(key: str, refresh: bool, raw: Path | None = None) -> None:
+    raw = raw or RAW
     outputs = {
-        CQC_ACTIVE: (RAW / CQC_ACTIVE, RAW / "cqc" / "locations.csv", ACTIVE_COLUMNS),
-        CQC_DEACTIVATED: (RAW / CQC_DEACTIVATED, RAW / "cqc" / "deactivated_locations.csv", DEACTIVATED_COLUMNS),
+        CQC_ACTIVE: (raw / CQC_ACTIVE, raw / "cqc" / "locations.csv", ACTIVE_COLUMNS),
+        CQC_DEACTIVATED: (raw / CQC_DEACTIVATED, raw / "cqc" / "deactivated_locations.csv", DEACTIVATED_COLUMNS),
     }
     source, dest, columns = outputs[key]
     if dest.exists() and dest.stat().st_size > 0 and not refresh:
-        print(f"skip {dest.relative_to(ROOT)}", flush=True)
+        print(f"skip {dest.name}", flush=True)
         return
     print(f"convert {source.name}", flush=True)
     count = convert_locations(source, dest, columns)
-    print(f"wrote {dest.relative_to(ROOT)} ({count} rows)", flush=True)
+    print(f"wrote {dest.name} ({count} rows)", flush=True)
 
 
 def prepare_cqc(refresh: bool) -> None:
@@ -183,8 +185,8 @@ def rewrite_name_csv(text: str) -> str:
     return buffer.getvalue()
 
 
-def _extract_names(bundle: zipfile.ZipFile, refresh: bool) -> None:
-    dest_dir = RAW / "ons" / "names"
+def _extract_names(bundle: zipfile.ZipFile, refresh: bool, raw: Path | None = None) -> None:
+    dest_dir = (raw or RAW) / "ons" / "names"
     dest_dir.mkdir(parents=True, exist_ok=True)
     for name in bundle.namelist():
         code = _name_code(name)
@@ -195,7 +197,7 @@ def _extract_names(bundle: zipfile.ZipFile, refresh: bool) -> None:
             continue
         text = bundle.read(name).decode("utf-8-sig")
         dest.write_text(rewrite_name_csv(text), encoding="utf-8")
-        print(f"wrote {dest.relative_to(ROOT)}", flush=True)
+        print(f"wrote {dest.name}", flush=True)
 
 
 def _header(path: Path) -> list[str]:
@@ -250,19 +252,22 @@ def build_postcode_parquet(extracted: Path, parquet: Path) -> None:
     print(f"wrote {parquet.name}", flush=True)
 
 
-def prepare_nspl(refresh: bool) -> None:
-    archive = RAW / NSPL_KEY
-    parquet = RAW / "ons" / "postcodes.parquet"
+def prepare_nspl(refresh: bool, raw: Path | None = None) -> None:
+    raw = raw or RAW
+    archive = raw / NSPL_KEY
+    parquet = raw / "ons" / "postcodes.parquet"
     with zipfile.ZipFile(archive) as bundle:
-        _extract_names(bundle, refresh)
+        _extract_names(bundle, refresh, raw)
         if parquet.exists() and parquet.stat().st_size > 0 and not refresh:
-            print(f"skip {parquet.relative_to(ROOT)}", flush=True)
+            print(f"skip {parquet.name}", flush=True)
             return
         member = postcode_member(bundle.namelist())
-        extracted = RAW / "ons" / Path(member).name
+        extracted = raw / "ons" / Path(member).name
         if not extracted.exists() or refresh:
             print("unzip postcode directory", flush=True)
-            extracted.write_bytes(bundle.read(member))
+            import shutil
+            with bundle.open(member) as source, extracted.open("wb") as dest:
+                shutil.copyfileobj(source, dest)
     build_postcode_parquet(extracted, parquet)
     extracted.unlink(missing_ok=True)
 
@@ -285,30 +290,33 @@ def discover_spec(session: requests.Session, spec: SourceSpec, today=None) -> Re
     raise RuntimeError(f"No discovery for {spec.key}")
 
 
-def land_spec(session: requests.Session, spec: SourceSpec, refresh: bool, today=None) -> RemoteFile:
+def land_spec(session: requests.Session, spec: SourceSpec, refresh: bool, today=None, raw: Path | None = None) -> RemoteFile:
     """Download one source. Converter outputs drop person columns."""
-    output = RAW / spec.key
+    raw = raw or RAW
+    output = raw / spec.key
     if spec.converter and output.exists() and output.stat().st_size > 0 and not refresh:
-        print(f"skip {output.relative_to(ROOT)}", flush=True)
+        print(f"skip {spec.key}", flush=True)
         item = RemoteFile(key=spec.key, url="")
         item.sha256 = sha256_file(output)
         item.size = output.stat().st_size
         return item
     item = discover_spec(session, spec, today)
     if not spec.converter:
-        return apply_download(session, item, refresh, spec.minimum_bytes)
+        return apply_download(session, item, refresh, spec.minimum_bytes, raw)
     suffix = Path(urlparse(item.url).path).suffix.lower() or ".bin"
-    incoming = RAW / "_incoming" / f"{Path(spec.key).stem}{suffix}"
-    _, _, etag, modified = download_file(session, item.url, incoming, spec.minimum_bytes, True)
+    incoming = raw / "_incoming" / f"{Path(spec.key).stem}{suffix}"
+    raw_hash, raw_bytes, etag, modified = download_file(session, item.url, incoming, spec.minimum_bytes, True)
     try:
         count = CONVERTERS[spec.converter](incoming, output)
     finally:
         incoming.unlink(missing_ok=True)
-    print(f"wrote {output.relative_to(ROOT)} ({count} rows)", flush=True)
+    print(f"wrote {spec.key} ({count} rows)", flush=True)
     item.sha256 = sha256_file(output)
     item.size = output.stat().st_size
     item.etag = etag
     item.last_modified = modified
+    item.raw_sha256 = raw_hash
+    item.raw_bytes = raw_bytes
     return item
 
 

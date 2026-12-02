@@ -85,6 +85,8 @@ class RemoteFile:
     etag: str | None = None
     sha256: str | None = None
     size: int | None = None
+    raw_sha256: str | None = None
+    raw_bytes: int | None = None
 
 
 def cqc_file_date(url: str) -> date | None:
