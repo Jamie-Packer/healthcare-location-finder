@@ -240,6 +240,7 @@ st.json(filters)
 
 
 def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
+    from app import search
     from app.data import Catalogue
 
     root = tmp_path / "catalogue"
@@ -265,12 +266,31 @@ def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
             from location_group_export""")
         db.execute("copy location_group_export to ? (format parquet)", [str(groups)])
         db.execute("copy member_filter to ? (format parquet)", [str(members)])
-    files = {"location_group_export": groups, "member_filter": members}
-    monkeypatch.setattr("app.data.verified_asset", lambda *args: files[args[2]])
-    catalogue_ = Catalogue(root, {}, "abc")
+    assets = {"location_group_export": groups, "member_filter": members}
+    monkeypatch.setattr("app.data.verified_asset", lambda *args: assets[args[2]])
+    catalogue_ = Catalogue(root, {"build_id": "b", "data_scope": "fixture"}, "abc")
     total, first = catalogue.results(catalogue_, {})
     later_total, second = catalogue.results(catalogue_, {}, 1)
     assert total == later_total == 101
     assert len(first) == 100 and len(second) == 1
     assert set(first.location_group_id).isdisjoint(second.location_group_id)
     assert second.iloc[0].location_group_id == "g100"
+
+    monkeypatch.setattr(search, "ensure_data", lambda: catalogue_)
+    monkeypatch.setattr(search, "currency", lambda _: "Fixture release")
+    run = AppTest.from_string("from app.search import render\nrender()", default_timeout=15).run()
+    run.multiselect[-1].set_value(["g000"]).run()
+    assert any("1 selected group from this page" in caption.value for caption in run.caption)
+    run.button[0].click().run()
+    files, _ = run.session_state["prepared_export"]
+    assert json.loads(files["selection.json"])["selected_groups"] == ["g000"]
+    assert json.loads(files["selection.json"])["summary_rows"] == 1
+
+    run.number_input[0].set_value(2).run()
+    assert not run.exception and run.multiselect[-1].value == []
+    assert any("all 101 filtered groups" in caption.value for caption in run.caption)
+    assert "prepared_export" not in run.session_state
+    run.button[0].click().run()
+    files, _ = run.session_state["prepared_export"]
+    assert json.loads(files["selection.json"])["selected_groups"] == []
+    assert json.loads(files["selection.json"])["summary_rows"] == 101

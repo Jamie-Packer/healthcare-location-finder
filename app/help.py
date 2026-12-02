@@ -36,7 +36,7 @@ st.markdown("""
 - **Organisation association** describes a publisher's assertion about a member. The recorded role and source qualify its extent.
 - **Postcode and area** come from member addresses, a source area field or the declared country of a product.
   Terminology and areas follow the supplying register or postcode lookup edition. Unitary areas can appear as local authorities.
-- **Acquired history** retains some prior evidence and is searched separately. Coverage depends on the editions acquired.
+- **Acquired history** is searched separately. It includes inactive observations and older, comparably dated observations from the same product for a selected location member. Coverage depends on the editions acquired.
 
 Service and geography filters must agree on a contributing record. Compatible address evidence is required when filters
 depend on an address. The summary keeps the group's representative display details. Inspect the filter witnesses to
@@ -84,7 +84,7 @@ st.markdown("""
 | match_string | Broad group keyword assistance from names, aliases, current associated organisations, postcodes and qualified codes. |
 | Evidence table, evidence ID, member and observation | The original claim path for a detail row. Filter witnesses show the evidence used by the selection. |
 
-Empty optional values appear as **Not recorded** in the preview and as null fields in exports. The on-screen list is paged, and every page can be opened or exported on its own. The summary export still contains every filtered group. When importing CSV into a spreadsheet,
+Empty optional values appear as **Not recorded** in the preview and as null fields in exports. Use **Export specific groups** to limit a download to groups selected on the current page. Changing pages clears that selection. With no groups selected, the download includes all filtered groups across all pages. When importing CSV into a spreadsheet,
 use text columns for identifiers. Excel and member exports have a 200,000-row limit. The exported selection metadata records the build,
 filters and filter-rule version.
 """)

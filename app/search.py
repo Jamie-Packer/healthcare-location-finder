@@ -109,10 +109,17 @@ def show_details(catalogue, filters, frame):
         st.error("The member evidence could not be verified or loaded.")
 
 
-def downloads(catalogue, filters, frame, total):
+def downloads(catalogue, filters, frame, total, page=0):
     labels = dict(zip(frame.location_group_id, frame.display_name))
+    filter_key = hashlib.sha256(repr(canonical_filters(filters)).encode()).hexdigest()
     groups = st.multiselect("Export specific groups", list(labels), format_func=labels.get,
-                           placeholder="All filtered groups")
+                           key=f"export-groups-{catalogue.manifest_sha256}-{filter_key}-{page}",
+                           placeholder="All filtered groups",
+                           help="Choose groups from this page. Changing pages clears the selection.")
+    if groups:
+        st.caption(f"Export includes {len(groups):,} selected {'group' if len(groups) == 1 else 'groups'} from this page.")
+    else:
+        st.caption(f"Export includes all {total:,} filtered groups across the results.")
     include_detail = st.checkbox("Include member evidence", value=total <= 100)
     include_excel = st.checkbox("Prepare Excel workbook", value=False)
     selection = tuple(sorted(groups))
@@ -182,6 +189,7 @@ def render():
                 filters["postcode"] = [p[0] for p in postcodes]
     stored = canonical_filters(filters)
     count, preview = results(catalogue, catalogue.manifest_sha256, stored, 0)
+    page = 0
     if count > reader.PREVIEW_ROWS:
         pages = (count + reader.PREVIEW_ROWS - 1) // reader.PREVIEW_ROWS
         page_key = hashlib.sha256(repr(stored).encode()).hexdigest()
@@ -192,15 +200,14 @@ def render():
     st.subheader(f"{count:,} suggested {'group' if count == 1 else 'groups'}")
     if count:
         if count > reader.PREVIEW_ROWS:
-            st.caption(f"Showing {len(preview):,} groups on this page. "
-                       "The summary export includes all filtered groups.")
+            st.caption(f"Showing {len(preview):,} groups on this page.")
         st.dataframe(preview.drop(columns=["location_group_id"]).fillna("Not recorded"),
                      hide_index=True,
                      column_config={"display_name": "Location", "display_postcode": "Postcode",
                                     "display_town": "Town", "country_names": "Countries",
                                     "service_categories": "Service categories", "member_record_count": "Records"})
         show_details(catalogue, filters, preview)
-        downloads(catalogue, filters, preview, count)
+        downloads(catalogue, filters, preview, count, page)
     else:
         st.session_state.pop("prepared_export", None)
 
