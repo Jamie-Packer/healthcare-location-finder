@@ -8,8 +8,8 @@ from uuid import uuid4
 
 CHANNEL = "reference-v2"
 BRANCH = "reference-v2-channel"
-PRODUCTION = r"\d{8}T\d{6}Z-[a-f0-9]{12}-r[1-9]\d*-a[1-9]\d*"
-LOCAL = r"\d{8}T\d{6}Z-[a-f0-9]{12}-local-[a-f0-9]{32}"
+PRODUCTION = r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-r[1-9][0-9]*-a[1-9][0-9]*"
+LOCAL = r"[0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}-local-[a-f0-9]{32}"
 SHA256 = r"[a-f0-9]{64}"
 
 
@@ -51,7 +51,8 @@ def read_pointer(raw, contract, previous=None):
     if pointer["promotion_kind"] not in ("forward", "rollback"):
         raise ValueError("Invalid promotion kind")
     if sequence == 1:
-        if pointer["previous_build_id"] is not None or pointer["previous_pointer_sha"] is not None:
+        if (pointer["promotion_kind"] != "forward" or pointer["previous_build_id"] is not None
+                or pointer["previous_pointer_sha"] is not None):
             raise ValueError("Unexpected channel predecessor")
     else:
         release_tag(pointer["previous_build_id"])

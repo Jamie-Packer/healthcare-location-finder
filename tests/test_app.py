@@ -155,6 +155,9 @@ def test_verified_cache_cold_warm_and_sequence(build, tmp_path):
         update(cache,REPO,remote)
     first = "20261201T120000Z-123456789abc-r2-a1"
     later = "20261202T120000Z-123456789abc-r3-a1"
+    remote.set_build(build,first,1,"rollback")
+    with pytest.raises(ReleaseUnavailable):
+        update(cache,REPO,remote)
     remote.set_build(build,first,1)
     raw_first = remote.responses[marker]
     assert update(cache,REPO,remote).manifest["build_id"] == first
