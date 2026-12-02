@@ -41,7 +41,8 @@ def discovery(catalogue, filters):
     if not text:
         return
     # The original text is retained as member evidence when a group name or code finds a group.
-    choices = find(catalogue, catalogue.manifest_sha256, text, canonical_filters(filters))
+    base_filters = canonical_filters(filters)
+    choices = find(catalogue, catalogue.manifest_sha256, text, base_filters)
     labels = {
         row[0]: f"{row[2]}{f' · {row[3]}' if row[3] else ''} · {row[1].replace('_', ' ')} · {row[5]:,} groups"
         for row in choices
@@ -69,7 +70,7 @@ def discovery(catalogue, filters):
             filters["text"] = text
         if kind == "organisation" and group_key and group_key not in name_groups:
             name_groups.add(group_key)
-            matches = reader.same_name(catalogue, group_key)
+            matches = reader.same_name(catalogue, group_key, from_key(base_filters))
             if len(matches) > 1:
                 with st.expander(f"Organisation entries named {name}"):
                     for oid, label, native_code, count in matches:

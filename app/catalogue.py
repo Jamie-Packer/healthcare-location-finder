@@ -78,12 +78,18 @@ def find(catalogue, text, facets):
         """, [*params, *base_params, value, value, value.replace(" ", ""), restricted, value]).fetchall()
 
 
-def same_name(catalogue, key):
-    with query(catalogue, "search_entity", "organisation") as db:
-        return db.execute("""select e.entity_id,e.display_name,e.code,e.location_group_count
+def same_name(catalogue, key, facets):
+    sql, params = witnesses(facets)
+    with query(catalogue, "search_entity", "organisation", "member_filter") as db:
+        return db.execute(f"""select e.entity_id,e.display_name,e.code,e.location_group_count
             from search_entity e join organisation o using(organisation_id)
-            where o.organisation_name_group_key = ?
-            order by e.display_name,e.entity_id""", [key]).fetchall()
+            where o.organisation_name_group_key = ? and (not ? or exists(
+                select 1 from member_filter m join ({sql}) f
+                using(reference_build_id,location_group_id,source_record_id)
+                where m.facet='organisation' and m.facet_value=e.entity_id
+                and (m.address_id is null or f.address_id is null or m.address_id=f.address_id)
+            )) order by e.display_name,e.entity_id""",
+            [key, bool(canonical_filters(facets)), *params]).fetchall()
 
 
 def scope(db, filters, selection=()):

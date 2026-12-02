@@ -37,11 +37,12 @@ def test_current_discovery_and_zero_group_organisation(build):
     assert witness.value_text.tolist() == ["Ward Brand"]
     assert witness.source_record_id.notna().all()
     assert catalogue.results(build, {"organisation": ["org:absent"]})[0] == 0
-    with catalogue.query(build, "search_entity") as db:
-        zero = db.execute("""select entity_id,display_name from search_entity
-            where entity_type='organisation' and location_group_count=0 order by entity_id limit 1""").fetchone()
+    with catalogue.query(build, "search_entity", "organisation") as db:
+        zero = db.execute("""select entity_id,display_name,organisation_name_group_key from search_entity
+            join organisation using(organisation_id) where entity_type='organisation' and location_group_count=0 order by entity_id limit 1""").fetchone()
     assert zero[0] in {choice[0] for choice in catalogue.find(build, zero[1], {})}
     assert zero[0] not in {choice[0] for choice in catalogue.find(build, zero[1], {"category":["hospital"]})}
+    assert zero[0] not in {choice[0] for choice in catalogue.same_name(build, zero[2], {"category":["hospital"]})}
 
 
 def test_country_and_service_facets_and_member_address_agreement():

@@ -191,7 +191,7 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db):
     writer = Writer(stage_db)
     facts = Facts(writer, DATE)
     facts.product = "ods/ets"
-    facts.edition = stage_db.execute("select source_edition_id from source_edition where source_product_id='ods/ets'").fetchone()[0]
+    facts.edition = stage_db.execute("select source_edition_id from source_edition where source_product_id='ods/ets'").fetchall()[0][0]
     rows = (
         ("DATE1", {"valid_to": "2020-01-01", "status": "ACTIVE"}, "active"),
         ("DATE2", {"legal_end": "31/13/2020", "status": "ACTIVE"}, "unknown"),
@@ -206,7 +206,7 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db):
         facts.locator = code
         oid = facts.observe(facts.record("ods", code), "ods", row, "code", "site")
         writer.flush()
-        assert stage_db.execute("select record_state from source_observation where source_observation_id=?", [oid]).fetchone() == (expected,)
+        assert stage_db.execute("select record_state from source_observation where source_observation_id=?", [oid]).fetchall() == [(expected,)]
     resolve(stage_db)
     assert stage_db.execute("select code, label, pc from selected where code like 'DATE%'").fetchall() == [
         ("DATE1", "Earlier complete", "TN240LZ")
@@ -288,3 +288,25 @@ def test_scottish_source_area_accepts_prefixed_board_name(tmp_path):
         project(db, DATE, {"requests":[]})
         assert db.execute("""select entity_id from search_entity where entity_type='health_board'
              and display_name='NHS Lothian'""").fetchall() == [("area:scotland_health_board:S08000024",)]
+
+
+def test_newer_blank_ods_association_supersedes_without_losing_evidence(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/epraccur"
+    facts.edition = stage_db.execute("""select source_edition_id from source_edition
+        where source_product_id='ods/epraccur'""").fetchall()[0][0]
+    for day, commissioner in (("2025-01-01","Y991"), ("2026-01-01","")):
+        facts.locator = day
+        facts.consume(dict(code="W99001", name="Example practice",
+                           status="ACTIVE", updated=day, commissioner=commissioner),
+                      "code", "ods", "practice", "ods")
+    writer.flush()
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests":[]})
+    validate(stage_db)
+    assert stage_db.execute("""select r.native_relation_code,r.source_field_key is not null,l.current_eligible,
+          l.eligibility_basis from source_relationship r join source_record s on s.source_record_id=r.subject_record_id
+          join entity_location l using(assertion_id) where s.canonical_identifier='W99001'""").fetchall() == [
+        ("RE4", True, False, "no_current_evidence")
+    ]
