@@ -7,7 +7,7 @@ import pytest
 from ingest.channel import digest, release_tag
 from ingest.v2 import bridge, promote
 from ingest.v2.github import GitHub
-from ingest.v2.intake import CACHE_DAYS, REQUIRED, valid_prior, version
+from ingest.v2 import intake
 from ingest.v2.publisher import preflight
 
 
@@ -92,6 +92,22 @@ def test_preflight_respects_due_transition_and_changes_in_rules_or_coverage():
     assert not preflight(current,ledger,previous,date(2026,12,4),False)
     assert not preflight(dict(current,code_fingerprint="new"),ledger,previous,date(2026,12,3),False)
     assert not preflight(dict(current,sources=[dict(source,state="cached")]),ledger,previous,date(2026,12,3),False)
+
+
+def test_required_core_gate_and_optional_history_failure(tmp_path, monkeypatch):
+    from ingest.sources import CQC_DEACTIVATED
+
+    failing = {CQC_DEACTIVATED}
+    def land(session,spec,raw,projected,prior,today):
+        if spec.key in failing:
+            raise ValueError("unavailable")
+        return {p:{"state":"included"} for p in intake.products_for(spec)}
+    monkeypatch.setattr(intake,"land",land)
+    ledger=intake.acquire(None,tmp_path,tmp_path,None,tmp_path/"last",date(2026,12,2))
+    assert ledger["cqc/deactivated_locations"]["state"]=="omitted"
+    failing.add("ods/wlhbsite.csv")
+    with pytest.raises(ValueError,match="Required products unavailable: ods/wlhbsite"):
+        intake.acquire(None,tmp_path,tmp_path,None,tmp_path/"last",date(2026,12,2))
 
 
 def stable_metadata(v2_release):
