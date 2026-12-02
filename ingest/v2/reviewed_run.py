@@ -21,8 +21,11 @@ def check(api, run_id, artifact, branch):
     if len(record)!=1 or record[0]["name"]!=artifact or record[0]["expired"] or (
             datetime.fromisoformat(record[0]["expires_at"])<=datetime.now(timezone.utc)):
         raise ValueError("The selected prepared artifact is unavailable")
+    return completed["head_sha"]
 
 
 if __name__ == "__main__":
+    from .refresh import output_fields
+
     api = GitHub(repository(),os.environ["GH_TOKEN"])
-    check(api,os.environ["RUN_ID"],os.environ["ARTIFACT"],os.environ["PUBLISHER_BRANCH"])
+    output_fields(commit=check(api,os.environ["RUN_ID"],os.environ["ARTIFACT"],os.environ["PUBLISHER_BRANCH"]))

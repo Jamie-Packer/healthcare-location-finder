@@ -2,3 +2,4 @@
 dbt-core>=1.8
 dbt-duckdb>=1.9
 pytest>=8
+jinja2>=3.1

@@ -53,6 +53,7 @@ def discovery(catalogue, filters):
         filters["text"] = text
         return
     chosen = [item for item in choices if item[0] in picked]
+    name_groups = set()
     facet_types = {"organisation": "organisation", "postcode": "postcode",
                    "country": "country", "location_group": "group"}
     for eid, kind, name, code, gid, _, group_key, member_match in chosen:
@@ -61,7 +62,8 @@ def discovery(catalogue, filters):
         filters.setdefault(facet, []).append(value)
         if member_match:
             filters["text"] = text
-        if kind == "organisation" and group_key:
+        if kind == "organisation" and group_key and group_key not in name_groups:
+            name_groups.add(group_key)
             matches = reader.same_name(catalogue, group_key)
             if len(matches) > 1:
                 with st.expander(f"Organisation entries named {name}"):
@@ -70,8 +72,6 @@ def discovery(catalogue, filters):
                                               value=oid in picked, key=f"same-name-{eid}-{oid}")
                         if enabled:
                             filters["organisation"].append(oid)
-                        elif oid == eid:
-                            filters["organisation"].remove(eid)
 
 
 def show_details(catalogue, filters, frame):
@@ -94,7 +94,7 @@ def show_details(catalogue, filters, frame):
                      hide_index=True)
         ids = facts.loc[facts.evidence_table == "source_relationship", "evidence_id"].dropna().unique()
         if len(ids) and st.checkbox("Show original assertions, dates and sources", key=f"claims-{group}"):
-            st.dataframe(reader.related_claims(catalogue, ids), hide_index=True)
+            st.dataframe(reader.related_claims(catalogue, group, ids), hide_index=True)
     except READ_ERRORS:
         st.error("The member evidence could not be verified or loaded.")
 

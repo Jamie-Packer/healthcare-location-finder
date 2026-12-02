@@ -27,6 +27,7 @@ def query(catalogue, *tables):
     # Parquet projection and predicate pushdown keep wide evidence off the hot path.
     with duckdb.connect() as db:
         db.execute("set threads=2")
+        db.execute("set memory_limit='384MB'")
         db.execute("set enable_progress_bar=false")
         db.create_function("norm", normalise, ["VARCHAR"], "VARCHAR", null_handling="special")
         for name in tables:
@@ -39,19 +40,32 @@ def find(catalogue, text, facets):
     if not value:
         return []
     sql, params = witnesses({**facets, "text": text})
+    base_sql, base_params = witnesses(facets)
+    restricted = bool(canonical_filters(facets))
     with query(catalogue, *SERVING) as db:
         # Discover a typed entity or a member-scoped name/code. The match mode
         # controls whether choosing a group also applies the original member term.
         return db.execute(f"""
             with member_hits as (select distinct location_group_id from ({sql})),
+                 available as (
+                    select distinct m.facet,m.facet_value from member_filter m join ({base_sql}) f
+                    using(reference_build_id,location_group_id,source_record_id)
+                    where m.address_id is null or f.address_id is null or m.address_id=f.address_id
+                 ),
                  matching as (
                     select e.entity_id, e.entity_type, e.display_name, e.code, e.code_system,
                            e.location_group_id, e.location_group_count,
                            o.organisation_name_group_key, false member_match
                     from search_entity e left join organisation o using(organisation_id)
                     where e.entity_type <> 'location_group'
-                    and (contains(norm(e.search_text), ?) or contains(upper(e.search_text), ?)
+                    and (contains(e.search_text, ?) or contains(norm(e.display_name), ?)
                          or contains(upper(e.code), ?))
+                    and (not ? or (e.entity_type='organisation' and e.location_group_count=0)
+                         or exists(select 1 from available a where
+                           a.facet=case e.entity_type when 'organisation' then 'organisation'
+                              when 'postcode' then 'postcode' when 'country' then 'country' else 'area' end
+                           and a.facet_value=case e.entity_type when 'postcode' then e.code
+                              when 'country' then e.display_name else e.entity_id end))
                     union all
                     select e.entity_id, e.entity_type, e.display_name, s.display_postcode,
                            null, e.location_group_id, e.location_group_count, null, true
@@ -62,7 +76,7 @@ def find(catalogue, text, facets):
                    organisation_name_group_key, member_match
             from matching order by (norm(display_name) = ?) desc, display_name, entity_type, entity_id
             limit 50
-        """, [*params, value, text.strip().upper(), value.replace(" ", ""), value]).fetchall()
+        """, [*params, *base_params, value, value, value.replace(" ", ""), restricted, value]).fetchall()
 
 
 def same_name(catalogue, key):
@@ -110,11 +124,14 @@ def detail(catalogue, filters, group):
         return db.execute(f"select * from detail order by {DETAIL_ORDER}").df()
 
 
-def related_claims(catalogue, ids):
-    with query(catalogue, "source_relationship", "source_edition") as db:
-        return db.execute("""select r.*, e.publisher, e.source_product_id, e.published_date
+def related_claims(catalogue, group, ids):
+    with query(catalogue, "source_relationship", "source_edition", "entity_location") as db:
+        return db.execute("""select r.*, e.publisher, e.source_product_id, e.published_date,
+                l.association_state,l.eligibility_basis,l.freshness_state,l.evaluation_date
             from source_relationship r join source_edition e using(source_edition_id)
-            where assertion_id in (select unnest(?)) order by assertion_id""", [list(ids)]).df()
+            join entity_location l using(assertion_id)
+            where l.location_group_id=? and r.assertion_id in (select unnest(?))
+            order by r.assertion_id""", [group, list(ids)]).df()
 
 
 def historical(catalogue, text):

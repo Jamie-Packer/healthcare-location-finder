@@ -5,6 +5,11 @@ on:
     - cron: "0 4 * * 1"
   workflow_dispatch:
     inputs:
+      operation:
+        description: Prepare a candidate or advance the channel using reviewed bytes
+        type: choice
+        options: [prepare, forward, rollback]
+        default: prepare
       force:
         description: Build even when the compatible outputs remain current
         type: boolean
@@ -14,6 +19,24 @@ on:
         type: choice
         options: [artifact, preview, candidate]
         default: artifact
+      run_id:
+        description: Successful preparation run for forward promotion
+        type: string
+      artifact:
+        description: Preparation artifact name for forward promotion
+        type: string
+      tag:
+        description: Immutable normal release tag for rollback
+        type: string
+      manifest_sha:
+        description: Reviewed manifest SHA-256
+        type: string
+      expected_sha:
+        description: Current channel file Git SHA. Leave blank before the first promotion.
+        type: string
+      reason:
+        description: Public rollback reason
+        type: string
 
 concurrency:
   group: reference-v2-refresh
@@ -23,7 +46,9 @@ permissions: {}
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || vars.REFERENCE_V2_PROMOTION_ENABLED == 'true'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'prepare') ||
+      (github.event_name == 'schedule' && vars.REFERENCE_V2_PROMOTION_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -49,7 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ORD_BRIDGE_ENABLED: ${{ vars.REFERENCE_V2_ORD_ENABLED }}
-          PUBLISHER_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
           FORCE_BUILD: ${{ inputs.force }}
         run: |
           args=()
@@ -84,3 +109,18 @@ jobs:
       artifact: ${{ needs.build.outputs.artifact }}
       manifest_sha: ${{ needs.build.outputs.manifest_sha }}
       expected_sha: ${{ needs.build.outputs.expected_sha }}
+
+  reviewed:
+    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'forward' || inputs.operation == 'rollback')
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/reference_v2_promote.yml
+    with:
+      kind: ${{ inputs.operation }}
+      run_id: ${{ inputs.run_id }}
+      artifact: ${{ inputs.artifact }}
+      tag: ${{ inputs.tag }}
+      manifest_sha: ${{ inputs.manifest_sha }}
+      expected_sha: ${{ inputs.expected_sha }}
+      reason: ${{ inputs.reason }}

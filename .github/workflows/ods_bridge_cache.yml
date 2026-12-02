@@ -14,7 +14,7 @@ permissions: {}
 jobs:
   collect:
     if: >-
-      github.ref_name == github.event.repository.default_branch &&
+      github.ref_name == (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch) &&
       (github.event_name == 'workflow_dispatch' || vars.REFERENCE_V2_ORD_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -34,7 +34,7 @@ jobs:
       - name: Carry forward and check eligible codes
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISHER_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
         run: python -m ingest.v2.refresh bridge --out data/build/ord-artifact.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

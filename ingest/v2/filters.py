@@ -8,7 +8,7 @@ FACETS=("country","category","organisation","postcode","area","group")
 
 
 def create_index(db,build):
-    db.execute(f"""create view member_filter as
+    db.execute(f"""create view member_filter as select *,norm(term_text) term_normalised from (
         select d.reference_build_id,d.location_group_id,d.source_record_id,d.source_observation_id,
         case d.detail_kind when 'category' then 'category' when 'name' then 'name' else 'identifier' end facet,
         d.value_text facet_value,d.value_text term_text,d.evidence_table,d.evidence_id,null::varchar address_id
@@ -22,7 +22,7 @@ def create_index(db,build):
         case when e.entity_type in ('postcode','country') then e.display_name else e.entity_id end,e.display_name,
         'entity_location',l.entity_location_id,l.source_address_id from entity_location l join search_entity e using(entity_id)
         join location_record m on m.location_group_id=l.location_group_id and m.source_record_id=l.source_record_id
-        where l.current_eligible and l.association_type<>'self'""")
+        where l.current_eligible and l.association_type<>'self')""")
 
 
 def canonical_filters(filters):
@@ -46,7 +46,7 @@ def witnesses(filters):
     args=[]
     for facet,values in canonical_filters(filters):
         if facet=="text":
-            clause="""((facet in ('name','identifier') and contains(norm(term_text),?))
+            clause="""((facet in ('name','identifier') and contains(term_normalised,?))
                       or (facet='postcode' and contains(facet_value,?)))"""
             args.extend((values[0], values[0].replace(" ", "")))
         else:

@@ -45,7 +45,7 @@ def current(api, scratch):
 def comparison(api, tag, manifest, root):
     if not manifest:
         return None
-    for table in TABLES:
+    for table in (*TABLES,"reference_term"):
         name = table+".parquet"
         download(api.session,asset_url(api.repo,tag,name),root/name,expected=manifest["assets"][name])
     return root

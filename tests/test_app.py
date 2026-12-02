@@ -44,7 +44,7 @@ def test_current_discovery_and_zero_group_organisation(build):
 def test_country_and_service_facets_and_member_address_agreement():
     with duckdb.connect() as db:
         db.create_function("norm", normalise, ["VARCHAR"], "VARCHAR", null_handling="special")
-        db.execute("""create table member_filter as select * from (values
+        db.execute("""create table member_filter as select *,norm(term_text) term_normalised from (values
             ('b','g','hospital','h','category','hospital','Hospital','source_observation','1',null),
             ('b','g','clinic','c','category','other','Clinic','source_observation','2',null),
             ('b','g','hospital','h','postcode','TN240LZ','TN240LZ','entity_location','3','A'),

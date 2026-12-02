@@ -4,11 +4,11 @@ from collections import defaultdict
 import csv
 import io
 import json
-from pathlib import Path
 import zipfile
 
 from ingest.download import sha256_file
-from .identity import canonical, checksum, key
+from .identity import canonical, identifier, key, normalise
+from .eligibility import SLOTS
 from .schema import TABLES, fingerprint
 from .storage import Writer, literal, rows
 
@@ -23,6 +23,10 @@ def migration(db,directory):
     current={(r["ns"],r["code"]):(r["gid"],r["rid"],r["anchor"]) for r in rows(db,"""select record_namespace ns,
              canonical_identifier code,location_group_id gid,source_record_id rid,unit_anchor_record_id anchor
              from location_record join source_record using(source_record_id)""")}
+    all_native={(namespace,code):rid for namespace,code,rid in db.execute("""select record_namespace,
+        canonical_identifier,source_record_id from source_record where identity_basis='native'""").fetchall()}
+    hsc={(normalise(name),pc):code for name,pc,code in db.execute("""select label,pc,code from selected
+           where ns='hsc_seed_site'""").fetchall()}
     links=set()
     with zipfile.ZipFile(archive) as z:
         m=json.loads(z.read("manifest.json"))
@@ -33,21 +37,32 @@ def migration(db,directory):
             for row in csv.DictReader(io.TextIOWrapper(handle,encoding="utf-8-sig")):
                 claims=[(row[a],row[b]) for a,b in (("nhs_code_system","nhs_code"),("regulator_id_system","regulator_id"))
                         if row[a] and row[b]]
+                if row["location_id_basis"]=="hsc_seed":
+                    code=hsc.get((normalise(row["name"]),row["postcode_compact"]))
+                    if code:
+                        claims.append(("hsc_seed_site",code))
+                claims=[(namespace,identifier(namespace,value)) for namespace,value in claims]
                 destinations=sorted({current[c][0] for c in claims if c in current})
-                mapped.append(dict(previous=row["location_id"],groups=destinations,
-                                   status="mapped" if len(destinations)==1 else "ambiguous" if destinations else "unmapped"))
+                mappings=[dict(namespace=c[0],identifier=c[1],record=all_native.get(c),
+                               group=current[c][0] if c in current else None,
+                               unit=current[c][2] if c in current else None) for c in claims]
+                status=("mapped" if len(destinations)==1 else "ambiguous" if destinations else
+                        "historical_only" if any(all_native.get(c) for c in claims) else "unmapped")
+                mapped.append(dict(previous=row["location_id"],groups=destinations,qualified_members=mappings,status=status))
                 if row["source"]=="ods+cqc":
                     links.add((row["nhs_code"],row["regulator_id"]))
-    new={(r["ods"],r["cqc"]) for r in rows(db,"""select a.canonical_identifier ods,b.canonical_identifier cqc
-         from resolution_decision d join source_record l on l.source_record_id=d.left_record_id
-         join source_record r on r.source_record_id=d.right_record_id
+    decisions={(r["ods"],r["cqc"]):r for r in rows(db,"""select a.canonical_identifier ods,b.canonical_identifier cqc,
+         d.resolution_decision_id,d.reason_code,d.decision_outcome from resolution_decision d
          join source_record a on a.source_record_id in (d.left_record_id,d.right_record_id) and a.record_namespace='ods'
          join source_record b on b.source_record_id in (d.left_record_id,d.right_record_id) and b.record_namespace='cqc_location'
-         where decision_kind='location_identity_link' and decision_outcome='accepted'""")}
+         where decision_kind='location_identity_link'""")}
+    new={pair for pair,r in decisions.items() if r["decision_outcome"]=="accepted"}
     return dict(status="compared",build_id=m["build_id"],contract_sha256=m["contract_sha256"],bundle_sha256=digest,
                 cache_sha256=sha256_file(directory/"source-cache.zip"),locations=mapped,
                 direct_links=dict(previous=len(links),current=len(new),lost=sorted(links-new),gained=sorted(new-links),
-                                  retained_examples=sorted(links & new)[:12]))
+                                  retained_examples=sorted(links & new)[:12],
+                                  changed_decisions=[decisions.get(pair,dict(ods=pair[0],cqc=pair[1],
+                                      decision_outcome="no_candidate")) for pair in sorted(links ^ new)]))
 
 
 def membership(db, prefix, kind):
@@ -55,8 +70,51 @@ def membership(db, prefix, kind):
     return dict(db.execute(f"select {pk},list(source_record_id order by source_record_id) from {prefix}{table} group by 1").fetchall())
 
 
-def structural(db,w,before,build):
+def field_trails(db,w,before,build):
+    def current(prefix):
+        raw = SLOTS
+        for table in ("source_attribute","source_observation","source_edition"):
+            raw=raw.replace(f" {table} ",f" {prefix}{table} ")
+        return {r["source_field_key"]:r for r in rows(db,f"""
+            with candidates as (select *, case when count(*) filter(where source_updated_date is null)
+                over(partition by source_field_key)=0 then max(source_updated_date) over(partition by source_field_key)
+                end latest from ({raw}) where record_state='active'),
+            usable as (select * from candidates where latest is null or source_updated_date=latest),
+            supported as (
+                select source_field_key,min(source_record_id) owner,min(value_text) value,
+                    list(distinct source_attribute_id order by source_attribute_id) claim_ids
+                from usable group by 1 having count(distinct row(value_presence,value_text))=1
+            ), links as (
+                select s.source_field_key,min(m.organisation_id) organisation_id,
+                       list(distinct r.assertion_id order by r.assertion_id) assertions
+                from supported s join {prefix}source_relationship r using(source_field_key)
+                join usable u on u.source_field_key=r.source_field_key and u.source_observation_id=r.subject_observation_id
+                join {prefix}organisation_record m on m.source_record_id=r.target_record_id
+                group by 1 having count(distinct m.organisation_id)=1
+            )
+            select * from supported left join links using(source_field_key)
+        """)}
+    old,new=current("old_"),current("")
     details={}
+    replaced=set()
+    for field in sorted(old.keys() & new.keys()):
+        a,b=old[field],new[field]
+        if a["value"]==b["value"]:
+            continue
+        left,right=a["organisation_id"],b["organisation_id"]
+        marker=key("ic2",before,build,"organisation",left,right,b["owner"],field)
+        w.add("identity_changes",identity_change_id=marker,previous_build_id=before,build_id=build,
+              entity_kind="organisation",previous_entity_id=left,entity_id=right,change_kind="field_value_changed",
+              evidence_source_record_id=b["owner"],evidence_source_field_key=field,interpretation_status="structural_only",
+              change_reason="provider_text_changed",scope_comparison="not_comparable")
+        details[marker]=dict(reasons=["provider_text_changed"],previous_claims=a["claim_ids"],claims=b["claim_ids"],
+                             previous_assertions=a["assertions"],assertions=b["assertions"],owner=b["owner"])
+        replaced.update((left,right))
+    return details,replaced
+
+
+def structural(db,w,before,build):
+    details,replaced=field_trails(db,w,before,build)
     for kind in ("organisation","location_group"):
         old=membership(db,"old_",kind)
         new=membership(db,"",kind)
@@ -81,7 +139,9 @@ def structural(db,w,before,build):
             shared=sorted(set(old.get(a,())) & set(new.get(b,())))
             same=old.get(a)==new.get(b)
             ambiguous=len(edges[a])>1 or len(reverse[b])>1
-            scope="not_comparable" if not a or not b else "ambiguous_overlap" if ambiguous else "same_member_set" if same else "changed_member_set"
+            if kind=="organisation" and (not a or not b) and (a or b) in replaced:
+                continue
+            scope="not_comparable" if not a or not b or not shared else "ambiguous_overlap" if ambiguous else "same_member_set" if same else "changed_member_set"
             reasons=[]
             if not a or not b:
                 reasons.append("introduced" if b else "absent")
@@ -112,7 +172,7 @@ def structural(db,w,before,build):
     return details
 
 
-def signatures(db,p):
+def signatures(p):
     # Native observation suffixes cannot serve as semantic fingerprints across editions.
     claims=[]
     for table,fields in {
@@ -121,11 +181,15 @@ def signatures(db,p):
         "source_attribute":"source_field,ordinal,value_text,value_presence",
         "source_address":"source_field,address_role,ordinal,address_line_1,address_line_2,address_line_3,town,postcode,country_name,uprn,address_text",
     }.items():
-        claims.append(f"""select o.source_record_id id,'native_fact_changed' reason,'source_record' typ,
-                to_json(row('{table}',{fields})) value from {p}{table} n join {p}source_observation o using(source_observation_id)""")
+        where = "where claim_basis='source_asserted'" if table=="source_identifier" else ""
+        claims.append(f"""select source_observation_id,to_json(row('{table}',{fields})) value from {p}{table} {where}""")
+    native=f"""with sets as (select source_observation_id,list(value order by value) facts
+        from ({" union all ".join(claims)}) group by 1)
+        select source_record_id,'native_fact_changed','source_record',to_json(row(native_class_code,native_class_label,native_status,
+             legal_start_date,legal_end_date,operational_start_date,operational_end_date,registration_start_date,registration_end_date,
+             source_updated_date,facts)) from {p}source_observation left join sets using(source_observation_id)"""
+    claims = ["("+native+")"]
     claims.extend([
-        f"""select source_record_id,'native_fact_changed','source_record',to_json(row(native_class_code,native_class_label,native_status,
-             legal_start_date,legal_end_date,operational_start_date,operational_end_date,registration_start_date,registration_end_date,source_updated_date)) from {p}source_observation""",
         f"""select source_record_id,'classification_changed','source_record',to_json(row(record_kind,service_category,service_category_rule)) from {p}source_observation""",
         f"""select source_record_id,'provenance_changed','source_record',to_json(row(source_edition_id,source_locator,occurrence_count))
               from {p}source_observation""",
@@ -134,40 +198,91 @@ def signatures(db,p):
         f"""select assertion_comparison_key,'native_fact_changed','assertion',to_json(row(subject_record_id,target_record_id,
               source_field,native_relation_code,native_relation_label,native_status,target_role_code,target_role_instance_id,
               legal_start_date,legal_end_date,operational_start_date,operational_end_date)) from {p}source_relationship""",
-        f"""select source_field_key,'provider_text_changed','assertion_field',to_json(row(target_record_id))
-              from {p}source_relationship where source_field_key is not null""",
+        f"""select k('fs1',e.source_product_id,o.source_record_id,a.source_field),'provider_text_changed','assertion_field',
+              to_json(row(a.value_text,a.value_presence)) from {p}source_attribute a
+              join {p}source_observation o using(source_observation_id) join {p}source_edition e using(source_edition_id)
+              where a.attribute_key='provider_field'""",
         f"""select assertion_comparison_key,'eligibility_changed','assertion',to_json(row(association_state,eligibility_basis,freshness_state,
               derivation_rule)) from {p}entity_location join {p}source_relationship using(assertion_id)""",
+        f"""select organisation_id,'membership_changed','organisation',to_json(row(member_set_fingerprint))
+             from {p}organisation""",
+        f"""select location_group_id,'membership_changed','location_group',to_json(row(member_set_fingerprint))
+             from {p}location_group""",
+        f"""select source_record_id,'membership_changed','mapping',to_json(row(location_group_id,unit_anchor_record_id,mapping_kind,mapping_basis))
+             from {p}location_record""",
+        f"""select location_group_id,'rule_changed','location_group',to_json(row(grouping_method_version,source_preference_version))
+             from {p}location_group""",
     ])
-    return "select id,reason,typ,sha256(to_json(list(distinct value order by value))) sig from ("+" union all ".join(claims)+") group by 1,2,3"
+    return "select id,reason,typ,sha256(to_json(list(distinct value order by value))) sig from ("+" union all ".join(claims)+") as facts(id,reason,typ,value) group by 1,2,3"
+
+
+def scope_inputs(p):
+    return f"""with values_ as (
+        select location_group_id,to_json(row(source_record_id,mapping_kind)) sig from {p}location_record
+        union all select l.location_group_id,to_json(row(l.entity_id,l.source_record_id,l.relation_kind,l.extent,
+            r.assertion_comparison_key,r.native_relation_code,r.native_status,r.legal_start_date,r.legal_end_date,
+            r.operational_start_date,r.operational_end_date,l.current_eligible,l.derivation_rule))
+            from {p}entity_location l left join {p}source_relationship r using(assertion_id)
+            where l.current_eligible and l.association_type='organisation_assertion'
+    )
+    select location_group_id,k('sc1','scope-input-1',to_json(list(distinct sig order by sig))::varchar) fingerprint
+    from values_ group by location_group_id"""
+
+
+def semantic_delta(db,previous):
+    term = previous/"reference_term.parquet"
+    result={}
+    if term.is_file():
+        db.execute(f"create view old_reference_term as select * from read_parquet({literal(term)})")
+        result["match-input-1"] = db.execute("""with a as (select distinct match_input_fingerprint key
+            from old_reference_term where current_eligible), b as (select distinct match_input_fingerprint key
+            from reference_term where current_eligible)
+            select count(*) filter(where a.key is null) gained,count(*) filter(where b.key is null) lost
+            from a full join b using(key)""").fetchall()[0]
+    result["scope-input-1"] = db.execute(f"""with a as ({scope_inputs('old_')}),b as ({scope_inputs('')})
+        select count(*) filter(where a.fingerprint is distinct from b.fingerprint) from a full join b using(location_group_id)""").fetchall()[0][0]
+    return result
 
 
 def compare(db,build,previous=None,v1=None):
     report=dict(schema_version="1.0.0",comparison_kind="first_v2",identity_change_details={},
                 v1_migration=migration(db,v1))
+    report["native_instance_conflicts"]=[k for k, in db.execute(
+        "select assertion_comparison_key from incompatible_instances order by 1").fetchall()]
     if previous is None:
+        return report
+    if not (previous/"manifest.json").is_file():
+        report.update(comparison_kind="incompatible_baseline",unavailable_reason="Previous manifest is unavailable")
         return report
     m=json.loads((previous/"manifest.json").read_text(encoding="utf-8"))
     if m.get("contract_sha256")!=fingerprint():
         report["comparison_kind"]="incompatible_baseline"
+        report["unavailable_reason"]="Previous catalogue uses a different contract"
         return report
-    for table in TABLES:
+    for table in (*TABLES,"reference_term"):
         path=previous/(table+".parquet")
         if sha256_file(path)!=m["assets"][path.name]["sha256"]:
             raise ValueError("Comparison baseline checksum mismatch")
-        db.execute(f"create view old_{table} as select * from read_parquet({literal(path)})")
+        if table in TABLES:
+            db.execute(f"create view old_{table} as select * from read_parquet({literal(path)})")
     old=m["build_id"]
     report.update(comparison_kind="adjacent_v2",previous_build_id=old)
     w=Writer(db)
     report["identity_change_details"]=structural(db,w,old,build)
-    for row in rows(db,f"""with a as ({signatures(db,'old_')}),b as ({signatures(db,'')})
-        select id,reason,typ,a.sig previous,b.sig current from a full join b using(id,reason,typ)
-        where a.sig is distinct from b.sig"""):
-        reason=row["reason"]
-        change="added" if not row["previous"] else "absent" if not row["current"] else (
-            "provenance_changed" if reason=="provenance_changed" else "attributes_changed")
-        w.add("entity_changes",entity_change_id=key("ec1",old,build,row["typ"],row["id"],change,reason),
+    report["semantic_inputs"]=semantic_delta(db,previous)
+    for row in rows(db,f"""with a as ({signatures('old_')}),b as ({signatures('')}),
+        changes as (select id,reason,typ,a.sig previous,b.sig current,
+          case when a.sig is null then 'added' when b.sig is null then 'absent'
+               when reason in ('membership_changed','provenance_changed','rule_changed') then reason
+               else 'attributes_changed' end kind
+          from a full join b using(id,reason,typ) where a.sig is distinct from b.sig)
+        select * from changes qualify row_number() over(partition by id,typ,kind order by
+        case reason when 'native_fact_changed' then 0 when 'provider_text_changed' then 1 else 2 end,reason)=1"""):
+        reason,change=row["reason"],row["kind"]
+        w.add("entity_changes",entity_change_id=key("ec1",old,build,row["typ"],row["id"],change),
               previous_build_id=old,build_id=build,record_type=row["typ"],record_id=row["id"],
-              change_kind=change,previous_fingerprint=row["previous"],fingerprint=row["current"],change_reason=reason)
+              change_kind=change,previous_fingerprint=row["previous"],fingerprint=row["current"],
+              change_reason="introduced" if change=="added" and row["typ"]!="assertion_field" else
+              "absent" if change=="absent" and row["typ"]!="assertion_field" else reason)
     w.flush()
     return report

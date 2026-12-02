@@ -556,7 +556,7 @@ def main() -> None:
             manifest = verify(args.zip_path, args.parquet)
         else:
             manifest = verify_zip(args.zip_path, args.parquet)
-    except ValidationError as exc:
+    except (ValidationError,ValueError,KeyError,zipfile.BadZipFile) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
     print(f"ok {manifest.get('build_id')} schema {manifest.get('schema_version')}")

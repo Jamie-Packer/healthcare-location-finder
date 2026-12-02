@@ -3,20 +3,21 @@
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
+import re
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import zipfile
 
-from ingest.channel import release_tag
+from ingest.channel import SHA256, release_tag
 from ingest.contract import attribution_markdown
 from ingest.download import sha256_file
 from .checks import validate
-from .schema import VERSION, TABLES, METADATA, INTERFACES, SQL_TYPES, columns, references, primary, fingerprint
-from .serving import ASSETS
+from .metadata_schema import verify_json
+from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, SQL_TYPES, columns, references, primary, fingerprint, enum_values
 from .stage import connect
 from .storage import literal
+from .serving_checks import verify_interfaces
 
 ZIP = "location-reference-bundle.zip"
 
@@ -29,9 +30,10 @@ def dictionary():
     lines=["# Healthcare reference catalogue","",f"Schema {VERSION}. The first column is the primary key of each base table.",
            "T is text, I is a signed 64-bit integer, B is boolean and D is a calendar date. An exclamation mark denotes a required value.",""]
     for table in [*TABLES,*INTERFACES]:
-        lines.extend([f"## {table}","","| Field | Type | References |","|---|---|---|"])
+        lines.extend([f"## {table}","",CONDITIONS.get(table,""),"",
+                      "| Field | Type | References | Allowed values |","|---|---|---|---|"])
         fks=references(table) if table in TABLES else {}
-        lines.extend(f"| {n} | {t} | {fks.get(n,'')} |" for n,t in columns(table))
+        lines.extend(f"| {n} | {t} | {fks.get(n,'')} | {', '.join(enum_values(table,n))} |" for n,t in columns(table))
         lines.append("")
     return "\n".join(lines)
 
@@ -107,34 +109,24 @@ def validate_manifest(m):
         raise ValueError("Unexpected asset inventory")
     if set(m["metadata"])!=set(METADATA) or m["validation_result"]!="passed":
         raise ValueError("Invalid release metadata")
+    if not re.fullmatch(r"[0-9a-f]{40}",m["commit"]) or type(m["worktree_dirty"]) is not bool:
+        raise ValueError("Invalid source provenance")
+    if type(m["required_core_complete"]) is not bool or m["data_scope"] not in ("fixture","full"):
+        raise ValueError("Invalid coverage manifest")
+    for record in [*m["assets"].values(),*m["metadata"].values(),*m["cache_members"].values()]:
+        if (set(record)!={"sha256","bytes"} or type(record["bytes"]) is not int or record["bytes"]<=0
+                or not re.fullmatch(SHA256,record["sha256"])):
+            raise ValueError("Invalid release asset metadata")
     for table in TABLES:
         row=m["tables"][table]
         if row["columns"]!=[list(x) for x in columns(table)] or type(row["rows"])!=int or row["rows"]<0:
             raise ValueError(f"Invalid manifest table {table}")
 
 
-def check_json(acquisition,diff,m):
-    if acquisition["schema_version"]!="1.0.0" or diff["schema_version"]!="1.0.0" or diff["comparison_kind"]!=m["comparison_kind"]:
-        raise ValueError("Incompatible release metadata")
-    seen=set()
-    for r in acquisition["requests"]:
-        code=r["canonical_identifier"]
-        if code in seen or r["lookup_outcome"] not in ("success_nonempty","success_empty","not_attempted","failed"):
-            raise ValueError("Invalid acquisition ledger")
-        seen.add(code)
-        if (r["response_sha256"] is None)!=(r["last_success_at"] is None) or (
-                r["lookup_outcome"].startswith("success") and not r["last_success_at"]):
-            raise ValueError("Invalid successful check")
-        if r["cache_age_days"] is not None and (type(r["cache_age_days"])!=int or r["cache_age_days"]<0):
-            raise ValueError("Invalid cache age")
-        if type(r["cache_used"])!=bool:
-            raise ValueError("Invalid cache flag")
-
-
 def verify(archive,parquet=None):
-    if parquet:
-        side=parquet/(ZIP+".sha256")
-        if sha256_file(archive)!=side.read_text().split()[0]:
+    side=(parquet or archive.parent)/(ZIP+".sha256")
+    if parquet or side.is_file():
+        if side.read_text(encoding="ascii").split()!=[sha256_file(archive),ZIP]:
             raise ValueError("Bundle checksum mismatch")
     with TemporaryDirectory(dir=archive.parent) as tmp, zipfile.ZipFile(archive) as z:
         root=Path(tmp)
@@ -146,7 +138,8 @@ def verify(archive,parquet=None):
         validate_manifest(m)
         if parquet and (parquet/"manifest.json").read_bytes()!=raw:
             raise ValueError("Different standalone manifest")
-        check_json(json.loads(z.read("acquisition_status.json")),json.loads(z.read("release_diff.json")),m)
+        acquisition=json.loads(z.read("acquisition_status.json"))
+        verify_json(acquisition,json.loads(z.read("release_diff.json")),m)
         db=connect(root/"validation.duckdb")
         try:
             for name in METADATA:
@@ -168,6 +161,10 @@ def verify(archive,parquet=None):
                 db.execute(f"create table {table} as select * from {source}")
                 if db.execute(f"select count(*) from {table}").fetchall()[0][0]!=record["rows"]:
                     raise ValueError(f"Row count mismatch for {table}")
+                pk=primary(table)
+                if db.execute(f"select 1 from (select {pk},lag({pk}) over() previous from {table}) "
+                              f"where {pk}<previous limit 1").fetchall():
+                    raise ValueError(f"Row order mismatch for {table}")
                 if parquet:
                     p=parquet/(table+".parquet")
                     src=f"read_parquet({literal(p)})"
@@ -177,10 +174,27 @@ def verify(archive,parquet=None):
                     # Streaming re-serialization verifies logical values and physical row order.
                     check=root/"roundtrip.csv"
                     db.execute(f"copy (select * from {src}) to {literal(check)} (header,format csv)")
-                    checked_asset(check,record["csv"])
+                    try:
+                        checked_asset(check,record["csv"])
+                    except ValueError:
+                        # Writers may differ in quoting. Compare typed values
+                        # with their declared order as an independent check.
+                        if db.execute(f"""select 1 from
+                            ((select row_number() over(),* from {src} except all
+                              select row_number() over(),* from {table})
+                            union all (select row_number() over(),* from {table} except all
+                              select row_number() over(),* from {src})) difference limit 1""").fetchall():
+                            raise ValueError(f"CSV and Parquet values differ for {table}") from None
                     check.unlink()
                 path.unlink()
             validate(db)
+            for r in acquisition["requests"]:
+                if r["source_edition_id"] and not db.execute("""select 1 from source_edition where
+                    source_edition_id=? and source_product_id=? and content_sha256=?""",
+                    [r["source_edition_id"],r["product_id"]+"/"+r["canonical_identifier"],r["response_sha256"]]).fetchall():
+                    raise ValueError("Acquisition ledger refers to a different source edition")
+            if parquet:
+                verify_interfaces(db,parquet,m["build_id"])
         finally:
             db.close()
         return m

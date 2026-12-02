@@ -129,13 +129,14 @@ def project(db, evaluation, ledger, sources=()):
         where not exists(select 1 from entity_alias a where a.entity_id=e.entity_id and a.is_preferred)""")
     db.execute("""insert into entity_identifier select k('ei1',eid,scope,identifier_system,identifier_value,source_identifier_id),
         eid,identifier_system,identifier_value,scope,rid,source_identifier_id,
-        case when identifier_system='hsc_seed_site' then 'manually_maintained' else 'source_assigned' end,null
+        case when i.claim_basis='validated_source_rule' then 'derived'
+             when identifier_system='hsc_seed_site' then 'manually_maintained' else 'source_assigned' end,i.rule_version
         from owners join source_identifier i on oid=i.source_observation_id""")
     db.execute("""insert into entity_identifier select k('ei1',entity_id,'entity',code_system,code,'area-code-1'),
         entity_id,code_system,code,'entity',null,null,'derived','area-code-1' from search_entity
         where code is not null and entity_type<>'organisation'""")
     db.execute("""update search_entity e set search_text=x.terms from (
         select entity_id,string_agg(distinct term,' ' order by term) terms from (
-            select entity_id,alias_text term from entity_alias
-            union all select entity_id,identifier_value from entity_identifier
-        ) terms group by entity_id) x where x.entity_id=e.entity_id and e.entity_type<>'location_group'""")
+            select entity_id,alias_normalised term from entity_alias
+            union all select entity_id,norm(identifier_value) from entity_identifier
+        ) terms where term is not null group by entity_id) x where x.entity_id=e.entity_id and e.entity_type<>'location_group'""")

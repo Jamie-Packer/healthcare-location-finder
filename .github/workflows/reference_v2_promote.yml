@@ -15,6 +15,12 @@ on:
       expected_sha:
         required: true
         type: string
+      run_id:
+        type: string
+      tag:
+        type: string
+      reason:
+        type: string
   workflow_dispatch:
     inputs:
       kind:
@@ -52,7 +58,8 @@ jobs:
   promote:
     if: >-
       (inputs.kind == 'preview' || inputs.kind == 'candidate') ||
-      (vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' && github.ref_name == github.event.repository.default_branch)
+      (vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' &&
+       github.ref_name == (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -69,12 +76,13 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-build.txt
       - name: Check the selected preparation run
-        if: github.event_name == 'workflow_dispatch' && inputs.kind == 'forward'
+        id: reviewed
+        if: inputs.kind == 'forward' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
           ARTIFACT: ${{ inputs.artifact }}
-          PUBLISHER_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
         run: python -m ingest.v2.reviewed_run
       - name: Download the exact prepared artifact
         if: inputs.kind != 'rollback'
@@ -93,6 +101,8 @@ jobs:
           ROLLBACK_REASON: ${{ inputs.reason }}
           EXPECTED_POINTER_SHA: ${{ inputs.expected_sha }}
           REVIEWED_MANIFEST_SHA: ${{ inputs.manifest_sha }}
+          EXPECTED_BUILD_RUN: ${{ inputs.run_id || github.run_id }}
+          EXPECTED_BUILD_COMMIT: ${{ steps.reviewed.outputs.commit || github.sha }}
         run: |
           if [ "$KIND" = "rollback" ]; then
             python -m ingest.v2.promote --kind "$KIND" --tag "$ROLLBACK_TAG"

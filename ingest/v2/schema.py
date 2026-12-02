@@ -116,7 +116,22 @@ INTERFACES = {
     "reference-term-1": "reference_term_id:T! reference_build_id:T! term_kind:T! evidence_scope:T! entity_id:T? location_group_id:T? organisation_id:T? source_record_id:T? source_observation_id:T? claim_table:T? claim_id:T? entity_location_id:T? source_projection_table:T! source_projection_id:T! source_projection_field:T! term_text:T! term_normalised:T? identifier_system:T? normalisation_version:T! derivation_rule:T? current_eligible:B! is_historical:B! match_input_fingerprint:T! match_input_fingerprint_scheme:T!",
     "group-export-1": "reference_build_id:T! location_group_id:T! display_name:T! display_address:T? display_town:T? display_postcode:T? grouping_postcode_compact:T? country_names:T? service_categories:T? member_record_count:I! identifier_unit_count:I! associated_organisations:T? qualified_identifiers:T? geographies:T? member_set_fingerprint:T! match_string:T! keyword_recipe_version:T! stopword_policy_version:T!",
     "group-member-detail-1": "reference_build_id:T! location_group_id:T! source_record_id:T? source_observation_id:T? detail_kind:T! evidence_table:T? evidence_id:T? native_label:T? value_text:T! identifier_system:T? organisation_id:T? relation_kind:T? current_eligible:B! derivation_rule:T?",
+    "member-filter-1": "reference_build_id:T! location_group_id:T! source_record_id:T! source_observation_id:T! facet:T! facet_value:T! term_text:T! evidence_table:T! evidence_id:T! address_id:T? term_normalised:T?",
 }
+ASSETS = {"reference_term":"reference-term-1","location_group_export":"group-export-1",
+          "group_member_detail":"group-member-detail-1","member_filter":"member-filter-1"}
+TERM_EXACT_FIELDS = (
+    "term_kind","evidence_scope","entity_id","location_group_id","organisation_id","source_record_id",
+    "source_observation_id","claim_table","claim_id","entity_location_id","source_projection_table",
+    "source_projection_id","source_projection_field","term_text","term_normalised","identifier_system",
+    "normalisation_version","derivation_rule","current_eligible","is_historical",
+)
+MATCH_INPUT_FIELDS = (
+    "term_kind","evidence_scope","source_record_id","semantic_role","term_normalised","identifier_system",
+    "entity_id","location_group_id","organisation_id","current_eligible","is_historical",
+    "normalisation_version","derivation_rule",
+)
+STOPWORDS = "A AN AND AT FOR IN OF ON THE TO NHS TRUST FOUNDATION HOSPITAL HOSPITALS CENTRE CENTER CLINIC CLINICS LIMITED LTD PLC ROAD STREET AVENUE LANE DRIVE CLOSE WAY COURT PLACE".split()
 SQL_TYPES = dict(T="VARCHAR", D="DATE", I="BIGINT", B="BOOLEAN")
 METADATA = ("acquisition_status.json", "release_diff.json", "coverage.md", "ATTRIBUTION.md", "data_dictionary.md")
 
@@ -156,9 +171,32 @@ def references(table):
             and table not in ("entity_changes", "identity_changes")}
 
 
+def contract():
+    return dict(
+        schema_version=VERSION,
+        tables=[dict(name=t,csv=t+".csv",parquet=t+".parquet",primary_key=[primary(t)],
+                     columns=[dict(name=n,type=SQL_TYPES[k[0]],nullable=k.endswith("?"),
+                                   allowed_values=enum_values(t,n)) for n,k in columns(t)],
+                     references=references(t)) for t in TABLES],
+        interfaces=[dict(name=n,version=v,columns=columns(v)) for n,v in ASSETS.items()],
+        interface_recipes=dict(
+            reference_term={"key":"rt2","key_fields":TERM_EXACT_FIELDS,
+                            "primary_key":["reference_build_id","reference_term_id"],
+                            "flags":"text true or false","semantic_key":"mi1","semantic_fields":MATCH_INPUT_FIELDS},
+            group_export={"key":["reference_build_id","location_group_id"],"display_separator":"LF",
+                          "keyword_components":["eligible names and aliases","current associated organisation names",
+                                                "compact postcodes","qualified codes"],
+                          "stopwords":STOPWORDS},
+            member_filter={"within_facet":"or","across_facets":"and","require":"same member and compatible route"},
+        ),
+        conditions=CONDITIONS,
+        rule_versions=RECIPES,
+        metadata_schemas={"acquisition_status.json":"1.0.0","release_diff.json":"1.0.0"},
+    )
+
+
 def fingerprint():
-    payload = [VERSION, list(TABLES.items()), list(INTERFACES.items()), ROLES, ENUMS, RECIPES]
-    return sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    return sha256(json.dumps(contract(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 RECIPES = ["member-filter-1", "group-keywords-1", "keyword-stopwords-1", "match-input-1",
@@ -183,4 +221,55 @@ ENUMS = {
     "resolution_status": "suggested", "group_kind": "suggested_exact_group source_linked_unit source_singleton",
     "organisation_kind": "public_nhs statutory_other legal_provider operational_provider unknown",
     "identity_status": "source_specific conformed unresolved_endpoint",
+    "assertion_state":"active inactive unknown",
+    "source_format":"csv ods xlsx json parquet maintained_csv",
+    "claim_basis":"source_asserted validated_source_rule",
+    "value_type":"text code date datetime integer decimal boolean reference",
+    "assertion_comparison_scheme":"native-instance-1 endpoint-field-bucket-1",
+    "grouping_key_scheme":"location-name-postcode-1 location-source-fallback-1",
+    "fallback_reason":"missing_name missing_postcode invalid_postcode no_complete_pair",
+    "member_set_fingerprint_scheme":"source-record-set-1",
+    "name_basis":"source_name identifier_fallback",
+    "entity_type":"organisation location_group postcode country region county local_authority icb health_board hsc_trust_area",
+    "identifier_origin":"source_assigned manually_maintained derived",
+    "relation_kind":"self operator_of_source_record registered_provider_of_source_record commissioner_of_source_record geography_of_source_record directed_by subdivision_of other",
+    "extent":"self source_record geography",
+    "eligibility_basis":"explicit_current active_register_scope maintained_snapshot explicit_ended not_yet_effective no_current_evidence conflicting_evidence stale_input self source_geography postcode_lookup source_country product_country",
+    "geography_basis":"source_area postcode_lookup source_country product_country",
+    "entity_kind":"location_group organisation",
+    "interpretation_status":"structural_only",
+    "scope_comparison":"same_member_set changed_member_set ambiguous_overlap not_comparable",
+    "record_type":"organisation location_group source_record assertion assertion_field mapping geography",
+    "decision_kind":"location_identity_link organisation_identity_link location_group_assignment",
+    "reason_code":"explicit_cross_reference legacy_validated_cross_reference qualified_identifier exact_name_address exact_name_postcode unusable_grouping_key ambiguous_target incompatible_grain conflicting_identifier insufficient_evidence component_conflict",
+    "evidence_side":"left right component",
+    "evidence_role":"identity_claim chosen_name chosen_address supporting_assertion conflicting_claim classification component_member",
+    "evidence_table":"source_record source_observation source_name source_identifier source_address source_attribute source_relationship",
+}
+TABLE_ENUMS = {
+    ("location_record","mapping_basis"):"source_singleton source_cross_reference legacy_validated_cross_reference exact_name_postcode",
+    ("organisation_record","mapping_basis"):"native_identity qualified_identifier verified_cross_reference exact_name_address derived_endpoint",
+    ("identity_changes","change_kind"):"unchanged_key membership_changed rekey_candidate split_candidate consolidation_candidate field_value_changed added absent",
+    ("identity_changes","change_reason"):"unchanged new_higher_ranked_anchor anchor_absent grouping_name_changed grouping_postcode_changed grouping_rule_changed membership_changed provider_text_changed fallback_became_usable fallback_became_unusable introduced absent unresolved_overlap",
+    ("entity_changes","change_kind"):"added absent attributes_changed membership_changed provenance_changed rule_changed",
+    ("entity_changes","change_reason"):"native_fact_changed provider_text_changed classification_changed lookup_changed eligibility_changed membership_changed provenance_changed rule_changed introduced absent",
+}
+
+
+def enum_values(table, column):
+    return TABLE_ENUMS.get((table,column),ENUMS.get(column,"")).split()
+
+
+CONDITIONS = {
+    "source_relationship": "Endpoint observations must identify the stated endpoint and edition. Native instances and field buckets have different identity rules.",
+    "location_record":"Exactly one mapping per eligible member. Unit and representative name and address claims must be owned by one observation.",
+    "organisation_record":"Exactly one mapping for each observed or supported referenced organisation.",
+    "search_entity":"Qualified display codes and exactly one preferred alias. Counts include distinct currently eligible groups.",
+    "entity_alias":"A native claim must belong to the declared entity or member. Derived aliases require a versioned rule.",
+    "entity_identifier":"Preserve qualified native issuer and owner. An unbacked identifier requires a versioned derivation.",
+    "entity_location":"A qualified route binds the member to its assertion, address, lookup edition or selected observation. Eligibility requires current and usable evidence.",
+    "resolution_evidence":"Evidence table and ID bind a valid decision side or tested component.",
+    "identity_changes":"The preceding build and current build bind structural candidates and field trails.",
+    "reference_term":"Exact projection value, field and claim owner are required. Historical paths retain source evidence and are opt-in.",
+    "group_member_detail":"Every native claim has a matching owner and build. Filtered joins use build and group together.",
 }

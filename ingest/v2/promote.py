@@ -177,6 +177,12 @@ def main():
     repo = os.getenv("GITHUB_REPOSITORY") or repository()
     if repo != repository():
         parser.error("Workflow repository does not match release configuration")
+    if args.root:
+        manifest = json.loads((args.root/"manifest.json").read_bytes())
+        for key, env in (("producing_run","EXPECTED_BUILD_RUN"),("commit","EXPECTED_BUILD_COMMIT")):
+            expected = os.getenv(env)
+            if expected and manifest[key]!=expected:
+                parser.error(f"Prepared manifest {key} differs from its workflow")
     result=publish(GitHub(repo,os.environ["GH_TOKEN"]),expected=args.expected or None,
                    expected_manifest=args.manifest_sha, kind=args.kind, root=args.root, tag=args.tag, reason=args.reason)
     print(result)
