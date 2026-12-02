@@ -21,6 +21,16 @@ ACTIVE_COLUMNS = {
     "address_1": "Location Street Address",
     "address_2": "Location Address Line 2",
     "brand_name": "Brand Name",
+    "uprn": "Location UPRN ID",
+    "company_number": "Provider Companies House Number",
+    "charity_number": "Provider Charity Number",
+    "provider_registered_on": "Provider HSCA start date",
+    "provider_ownership": "Provider Ownership Type",
+    "provider_type": "Provider Type/Sector",
+    "provider_address_1": "Provider Street Address",
+    "provider_address_2": "Provider Address Line 2",
+    "provider_town": "Provider City",
+    "provider_postcode": "Provider Postal Code",
     "provider_id": "Provider ID",
     "provider_name": "Provider Name",
     "care_home": "Care home?",
@@ -39,6 +49,8 @@ DEACTIVATED_COLUMNS = {
     "postcode": "Location Postal Code",
     "valid_from": "Location HSCA start date",
     "valid_to": "Location HSCA End Date",
+    "provider_id": "Provider ID",
+    "provider_name": "Provider Name",
 }
 
 

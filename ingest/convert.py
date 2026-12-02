@@ -26,6 +26,11 @@ CIW_COLUMNS = {
     "Service address line 3": "address_3",
     "Service town/city": "town",
     "Service postcode": "postcode",
+    "Service address UPRN": "uprn",
+    "Provider address line 1": "provider_address_1",
+    "Provider address line 2": "provider_address_2",
+    "Provider town/city": "provider_town",
+    "Provider postcode": "provider_postcode",
     "Local authority": "local_authority",
     "Provider URN": "provider_urn",
     "Provider name": "provider_name",
@@ -64,6 +69,10 @@ INSPECTORATE_COLUMNS = {
     "SP_number": "provider_id",
     "ServiceProvider": "provider_name",
     "DateReg": "registered_on",
+    "ServiceStatus": "status",
+    "ChopUPRN": "uprn",
+    "Combined_Service_": "combined_service",
+    "CaseNumber_Combined": "combined_case",
     "Health_Board_Name": "health_board_name",
     "Council_Area_Name": "council_name",
 }
@@ -280,6 +289,7 @@ def convert_phs_practices(source: Path, dest: Path) -> int:
             continue
         rows.append({
             "practice_code": code,
+            "practice_type": record.get("PracticeType", ""),
             "name": name,
             "address_1": record.get("AddressLine1", ""),
             "address_2": record.get("AddressLine2", ""),
@@ -289,7 +299,7 @@ def convert_phs_practices(source: Path, dest: Path) -> int:
             "health_board_code": record.get("HB", ""),
         })
     fields = [
-        "practice_code", "name", "address_1", "address_2", "address_3", "address_4",
+        "practice_code", "practice_type", "name", "address_1", "address_2", "address_3", "address_4",
         "postcode", "health_board_code",
     ]
     return _write(dest, fields, rows)
@@ -338,7 +348,7 @@ OUTPUT_FIELDS = {
         "postcode", "health_board_code", "council_code",
     ],
     "phs_practices": [
-        "practice_code", "name", "address_1", "address_2", "address_3", "address_4",
+        "practice_code", "practice_type", "name", "address_1", "address_2", "address_3", "address_4",
         "postcode", "health_board_code",
     ],
     "phs_boards": ["council_code", "council_name", "health_board_code", "health_board_name"],

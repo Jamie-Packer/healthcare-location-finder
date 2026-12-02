@@ -1,0 +1,65 @@
+"""Canonical encodings used for exchange identities and comparison signatures."""
+
+import hashlib
+import json
+import re
+import unicodedata
+from datetime import date
+from functools import lru_cache
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def checksum(value):
+    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def key(kind, *parts):
+    return kind + "_" + checksum([kind, *parts])
+
+
+def members(values):
+    return key("mf1", "source-record-set-1", canonical(sorted(set(values))))
+
+
+@lru_cache(maxsize=16384)
+def normalise(text):
+    if not text:
+        return None
+    clean = text.translate(str.maketrans("", "", "'`´‘’")).upper()
+    clean = "".join(c for c in unicodedata.normalize("NFKD", clean) if not unicodedata.combining(c))
+    return re.sub("[^A-Z0-9]+", " ", clean.replace("&", " AND ")).strip() or None
+
+
+POSTCODE = re.compile(r"(?:GIR0AA|[A-PR-UWYZ][0-9][0-9A-HJKPSTUW]?[0-9][ABD-HJLNP-UW-Z]{2}|[A-PR-UWYZ][A-HK-Y][0-9][0-9ABEHMNPRVWXY]?[0-9][ABD-HJLNP-UW-Z]{2})")
+
+
+def postcode(value):
+    compact = "".join((value or "").upper().split())
+    return compact if POSTCODE.fullmatch(compact) else None
+
+
+def identifier(system, value):
+    clean = value.strip().upper()
+    if system == "uk_companies_house":
+        if re.fullmatch("[0-9]{1,8}", clean):
+            return clean.zfill(8)
+        return clean if re.fullmatch("[A-Z]{2}[0-9]{6}", clean) else None
+    return clean or None
+
+
+def calendar(value):
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        import datetime
+        for fmt in ("%d/%m/%Y", "%d-%b-%Y"):
+            try:
+                return datetime.datetime.strptime(value, fmt).date()
+            except ValueError:
+                continue
+        return None
