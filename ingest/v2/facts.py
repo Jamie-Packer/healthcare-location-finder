@@ -26,13 +26,46 @@ DATE_FIELDS = {
 PROVIDER_PLACEHOLDERS = {"N A","NA","UNKNOWN","NOT AVAILABLE","NOT RECORDED","NOT APPLICABLE"}
 
 
-def field_registry(product):
+ODS_RELATIONS = (("operator", "RE6", "operator_of_source_record"),
+                 ("commissioner", "RE4", "commissioner_of_source_record"),
+                 ("trust_code", None, "operator_of_source_record"))
+
+
+def observation_state(product, row, origin, evaluation):
     prefix = product.split("/")[0]
-    if prefix == "rqia":
-        return "Provider"
-    if prefix in PROVIDERS:
-        return source_field(product,PROVIDERS[prefix][0])
-    return None
+    status = text(row.get("status")) or text(row.get("dormant"))
+    native = (status or "").strip().upper()
+    if origin == "embedded_endpoint" and product == "cqc/deactivated_locations":
+        return "unknown", "not_supplied", None
+    if product == "cqc/deactivated_locations":
+        return "inactive", "product_scope", None
+    if native in ("CLOSED", "INACTIVE", "CANCELLED", "DEACTIVATED", "ARCHIVED") or row.get("dormant") == "Y":
+        return "inactive", "explicit", None
+
+    timing = ()
+    if prefix in ("ods", "ord"):
+        timing = ("legal_start", "legal_end")
+        if prefix == "ord" and (text(row.get("operational_start")) or text(row.get("operational_end"))):
+            timing = ("operational_start", "operational_end")
+    elif origin == "independent_record":
+        timing = {"cqc": ("valid_from", "valid_to"),
+                  "care_inspectorate": ("registered_on", None)}.get(prefix, ())
+    if timing:
+        start_field, end_field = timing
+        start, end = (calendar(row.get(field)) for field in timing)
+        if any(text(row.get(field)) and calendar(row[field]) is None for field in timing):
+            return "unknown", "explicit", ("unparseable_applicable_date", timing)
+        if start and end and start > end:
+            return "unknown", "explicit", ("reversed_applicable_interval", timing)
+        if end and end <= evaluation:
+            if native == "ACTIVE":
+                return "unknown", "explicit", ("status_date_conflict", timing)
+            return "inactive", "explicit", None
+        if start and start > evaluation:
+            return "unknown", "explicit", ("not_yet_effective", timing)
+    if prefix == "ord" and native != "ACTIVE":
+        return "unknown", "explicit" if status else "not_supplied", None
+    return "active", "explicit" if status else "product_scope", None
 
 
 def native(namespace, value):
@@ -88,26 +121,20 @@ class Facts:
                        anchor_record_id=anchor, derived_identity_key=norm)
         return rid
 
-    def observe(self, rid, ns, row, id_field, kind, origin="independent_record"):
+    def observe(self, rid, ns, row, id_field, kind, origin="independent_record", slots=(), retained_attributes=()):
         primary = "provider_name" if origin == "embedded_endpoint" else "name"
         scalar = {target:calendar(row[k]) for k,target in DATE_FIELDS.items() if text(row.get(k))}
         label = next((row[k] for k in ("service_type","category","primary_category","provider_type") if text(row.get(k))), None)
         status = text(row.get("status")) or text(row.get("dormant"))
-        past = ((kind != "organisation" and "deactivated" in self.product) or row.get("dormant") == "Y" or
-                (status or "").strip().upper() in ("CLOSED","INACTIVE","CANCELLED","DEACTIVATED","ARCHIVED") or
-                any(v and v <= self.evaluation for k,v in scalar.items() if k.endswith("end_date")))
-        future = any(v and v > self.evaluation for k,v in scalar.items() if k.endswith("start_date"))
+        state, scope, issue = observation_state(self.product, row, origin, self.evaluation)
         mapped = category(self.product, kind, row, self.categories)
         if mapped == "home_care" and kind == "service":
             kind = "service_base"
-        state = "inactive" if past or future else "active"
-        scope = "explicit" if status or (past and "deactivated" not in self.product) or future else "product_scope"
-        if self.product.startswith("ord/") and not status and not (past or future):
-            state, scope = "unknown","not_supplied"
-        if origin == "embedded_endpoint" and "deactivated" in self.product:
-            state, scope = "unknown","not_supplied"
         def field(k):
             if self.product.startswith("ord/"):
+                if k in ("legal_start","legal_end","operational_start","operational_end"):
+                    family, edge = k.split("_")
+                    return f"Date.{family.title()}.{edge.title()}"
                 return {"code":"OrgId.extension","name":"Name","updated":"LastChangeDate",
                         "record_class":"orgRecordClass","role":"Roles.Role.id"}.get(k,k)
             return source_field(self.product,k)
@@ -138,18 +165,27 @@ class Facts:
                  for k in row if k in retained]
         blank_fields = {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"}
         attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if k in blank_fields and not text(row[k]))
-        if "provider_field" in row:
-            attrs.append((field_registry(self.product),"provider_field",0,"reference",row["provider_field"]))
+        attrs.extend((field(k),"provider_field",int(k in retained),"reference",value) for k,value in slots)
+        attrs.extend(retained_attributes)
         for ordinal, native_role in enumerate(row.get("native_roles",())):
             attrs.append(("Roles.Role","native_role",ordinal,"reference",canonical(native_role)))
+        # ORD's typed representative can change as time advances. Its exact
+        # observation identity binds to the original interval list instead.
+        exact_dates = DATE_FIELDS if not self.product.startswith("ord/") else ("updated",)
+        exact_fields = ("record_class","role","service_type","category","primary_category","status","dormant",*exact_dates)
+        exact_attrs = [a for a in attrs if a[1] not in DATE_FIELDS or a[1] in exact_dates]
         content = [ns, identifier(ns,row[id_field]) if text(row.get(id_field)) else None,
-                   [row.get(k) for k in ("record_class","role","service_type","category","primary_category","status","dormant",*DATE_FIELDS)],
-                   sorted(names,key=canonical), sorted(ids,key=canonical), sorted(address_claims,key=canonical), sorted(attrs,key=canonical)]
+                   [row.get(k) for k in exact_fields], sorted(names,key=canonical), sorted(ids,key=canonical),
+                   sorted(address_claims,key=canonical), sorted(exact_attrs,key=canonical)]
         oid = key("so1",rid,self.edition,checksum(content))
         if oid in self.observations:
             self.observations[oid] += 1
             return oid
         self.observations[oid] = 1
+        if issue:
+            reason, fields = issue
+            path = field(next(k for k in fields if text(row.get(k))))
+            attrs.append((path,"observation_date_issue",1,"text",reason))
         self.w.add("source_observation", source_observation_id=oid, source_record_id=rid,
                    source_edition_id=self.edition,observation_origin=origin,source_locator=self.locator,
                    occurrence_count=1,record_kind=kind,native_class_code=text(row.get("role")) or text(row.get("record_class")),
@@ -180,10 +216,11 @@ class Facts:
 
     def relationship(self, rid, oid, target, field, code, meaning, target_obs=None, single=False, ended=False, dates=None):
         dates = dates or {}
-        path = field_registry(self.product) if single else source_field(self.product,field)
+        path = source_field(self.product,field)
         bucket = key("ac1","endpoint-field-bucket-1",self.product,rid,target,code,path)
         retained = canonical([code,path,sorted(dates.items()),"inactive" if ended else None])
-        aid = key("as1",self.edition,rid,target,field,checksum(retained))
+        aid = (key("as1",self.edition,rid,target,field,oid,checksum(retained)) if single
+               else key("as1",self.edition,rid,target,field,checksum(retained)))
         if aid in self.seen_assertions:
             return
         self.seen_assertions.add(aid)
@@ -244,18 +281,15 @@ class Facts:
         provider = {k:v for k,v in row.items() if k in PROVIDER_FIELDS}
         owner = {k:v for k,v in row.items() if k not in PROVIDER_FIELDS}
         provider_field = "provider_name" if prefix=="rqia" else PROVIDERS.get(prefix,(None,None))[0]
-        if provider_field in row:
-            owner["provider_field"] = row[provider_field]
+        slots = [(field,row[field]) for field in (provider_field, *(f for f,_,_ in ODS_RELATIONS)) if field in row]
         if "address_4" in row and not owner.get("town"):
             owner["town"] = row["address_4"]
-        oid = self.observe(rid,ns,owner,id_field,kind)
-        for field,code,meaning in (("operator","RE6","operator_of_source_record"),
-                                   ("commissioner","RE4","commissioner_of_source_record"),
-                                   ("trust_code",None,"operator_of_source_record")):
+        oid = self.observe(rid,ns,owner,id_field,kind,slots=slots)
+        for field,code,meaning in ODS_RELATIONS:
             if text(row.get(field)):
                 dates = ({f"legal_{edge}_date":row.get(f"operator_legal_{edge}") for edge in ("start","end")}
                          if field=="operator" and self.product=="ods/epraccur" else None)
-                self.relationship(rid,oid,self.record("ods",row[field]),field,code,meaning,dates=dates)
+                self.relationship(rid,oid,self.record("ods",row[field]),field,code,meaning,single=True,dates=dates)
         area = text(row.get("health_board_code")) or text(row.get("health_board_name"))
         if area:
             field = "health_board_code" if text(row.get("health_board_code")) else "health_board_name"
@@ -269,8 +303,8 @@ class Facts:
                 return
             target = self.record(pns,provider[field])
         elif prefix == "rqia" and normalise(provider.get("provider_name")) not in {None,*PROVIDER_PLACEHOLDERS}:
-            field,pns="Provider","rqia_provider_endpoint"
-            target=self.record(pns,provider["provider_name"],rid,field)
+            field,pns="provider_name","rqia_provider_endpoint"
+            target=self.record(pns,provider[field],rid,source_field(self.product,field))
         else:
             return
         for k in ("address_1","address_2","address_3","town","postcode"):

@@ -2,7 +2,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from ingest.v2.identity import key, normalise, postcode
+from ingest.v2.identity import identifier, key, normalise, postcode
 from ingest.v2.schema import TABLES, columns
 from ingest.v2.stage import connect, stage
 from ingest.v2.resolution import resolve
@@ -24,13 +24,24 @@ def test_wire_and_normalisation():
         "CAFE AND CARE","ST MARYS","DANGELO","HC ONE NO 1"]
     assert len({key("t","00"),key("t","0"),key("t",None),key("t","null")})==4
     assert postcode("GIR 0AA")=="GIR0AA" and postcode("BT12")==None
+    assert identifier("uk_companies_house", "r0123456") == "R0123456"
+    assert identifier("uk_companies_house", "ZZ123456") is None
 
 
 def test_units_and_source_assertions(catalogue):
     def query(sql):
         return catalogue.execute(sql).fetchall()
     assert query("select count(*) from selected")[0]==query("select count(*) from location_record")[0]
-    assert query("select count(*) from location_record where mapping_basis='legacy_validated_cross_reference'")[0][0]>=1
+    assert query("""select r.record_namespace,r.native_identifier,l.mapping_basis
+        from location_record l join location_group g using(location_group_id) join source_record r using(source_record_id)
+        where g.group_kind='source_linked_unit' and r.native_identifier in ('1-100','RX1','RX3')
+        order by r.native_identifier,r.record_namespace""") == [
+        ("cqc_location", "1-100", "source_cross_reference"), ("ods", "RX1", "source_cross_reference"),
+        ("cqc_location", "RX3", "legacy_validated_cross_reference"), ("ods", "RX3", "legacy_validated_cross_reference"),
+    ]
+    assert query("""select r.native_relation_code,r.source_field_key is not null, r.source_field
+        from source_relationship r join source_record s on s.source_record_id=r.subject_record_id
+        where s.canonical_identifier='W90001'""") == [("RE4", True, "column:15")]
     assert not query("""select 1 from source_relationship join source_edition using(source_edition_id)
                     where source_product_id in ('ods/wlhbsite','ods/npraccur')
                     and interpretation_kind<>'geography_of_source_record'""")

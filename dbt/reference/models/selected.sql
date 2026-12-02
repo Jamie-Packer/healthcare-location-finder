@@ -13,17 +13,21 @@ with current_candidates as (
 ),
 ranked as (
     select *, dense_rank() over (
-        partition by rid order by pref, product, comparable_date desc nulls last
+        partition by rid order by (norm is not null and pc is not null) desc, pref, product
     ) as source_rank
     from current_candidates
 ),
-eligible as (
-    select *, count(distinct oid) over (partition by rid) > 1 as observation_conflict
+preferred as (
+    select *, max(comparable_date) over (partition by rid) as latest_comparable_date
     from ranked where source_rank = 1
+),
+eligible as (
+    select *, count(distinct oid) filter (where latest_comparable_date is null or comparable_date = latest_comparable_date)
+        over (partition by rid) > 1 as observation_conflict
+    from preferred
 )
 select * from eligible
 qualify row_number() over (
     partition by rid order by
-        (norm is not null and pc is not null) desc,
-        norm, pc, street, ordinal, label, nid, aid, oid
+        norm, pc, street, ordinal, label, comparable_date desc nulls last, nid, aid, oid
 ) = 1

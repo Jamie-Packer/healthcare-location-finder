@@ -3,8 +3,8 @@
 from datetime import date, datetime, timezone
 from pathlib import Path
 import shutil
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import zipfile
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import duckdb
 import requests
@@ -13,7 +13,7 @@ from ingest.download import land_spec, prepare_cqc_file, prepare_nspl, sha256_fi
 from ingest.registry import SPECS
 from ingest.sources import CQC_DEACTIVATED
 from ingest.validate import ValidationError, measure_source, within_band
-from .package import checked_asset
+from .package import checked_asset, verify_cache
 from .products import (
     LOOKUPS, LOOKUP_VERSION, PRODUCTS, PROJECTION_VERSION, projection_path, project_file, read_projection,
 )
@@ -32,6 +32,16 @@ REGISTRY = {product: spec for spec in SPECS for product in products_for(spec)}
 REQUIRED = {product for product, spec in REGISTRY.items() if spec.key != CQC_DEACTIVATED} | {MAINTAINED}
 # Age is measured from a successful check of the corresponding product.
 CACHE_DAYS = {spec.key: 28 for spec in SPECS}
+
+
+def freshness_policy():
+    from .bridge import AGE_DAYS, PRODUCT
+
+    return {
+        **{p: {"maximum_success_age_days": CACHE_DAYS[spec.key]} for p, spec in REGISTRY.items()},
+        MAINTAINED: {"basis": "maintained_snapshot"},
+        PRODUCT: {"maximum_success_age_days": AGE_DAYS},
+    }
 
 
 def version(product):
@@ -55,16 +65,7 @@ def cached_inputs(cache, manifest, output):
     if not cache:
         return
     checked_asset(cache, manifest["assets"]["source-cache.zip"])
-    expected = manifest["cache_members"]
-    known = {projection_path(p) for p in (*PRODUCTS, *LOOKUPS)} | {"ord-artifact.json"}
-    with zipfile.ZipFile(cache) as bundle:
-        if set(bundle.namelist()) != expected.keys() or len(bundle.namelist()) != len(expected) or not expected.keys() <= known:
-            raise ValueError("Invalid source cache inventory")
-        for name, record in expected.items():
-            if bundle.getinfo(name).file_size != record["bytes"]:
-                raise ValueError("Invalid source cache member size")
-            path = Path(bundle.extract(name, output))
-            checked_asset(path, record)
+    verify_cache(cache, manifest, output)
 
 
 def registry_shape(product, row_count, raw_count, fixtures=False):

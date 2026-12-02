@@ -81,7 +81,7 @@ def field_trails(db,w,before,build):
                 end latest from ({raw}) where record_state='active'),
             usable as (select * from candidates where latest is null or source_updated_date=latest),
             supported as (
-                select source_field_key,min(source_record_id) owner,min(value_text) value,
+                select source_field_key,min(source_record_id) as owner,min(value_text) as value,
                     list(distinct source_attribute_id order by source_attribute_id) claim_ids
                 from usable group by 1 having count(distinct row(value_presence,value_text))=1
             ), links as (
@@ -181,13 +181,21 @@ def signatures(p):
         "source_attribute":"source_field,ordinal,value_text,value_presence",
         "source_address":"source_field,address_role,ordinal,address_line_1,address_line_2,address_line_3,town,postcode,country_name,uprn,address_text",
     }.items():
-        where = "where claim_basis='source_asserted'" if table=="source_identifier" else ""
-        claims.append(f"""select source_observation_id,to_json(row('{table}',{fields})) value from {p}{table} {where}""")
+        where = {
+            "source_identifier": "where claim_basis='source_asserted'",
+            "source_attribute": """where attribute_key not in ('observation_date_issue','relationship_date_issue')
+                and source_field not in
+                    ('Date.Legal.Start','Date.Legal.End','Date.Operational.Start','Date.Operational.End')""",
+        }.get(table, "")
+        claims.append(f"""select source_observation_id,to_json(row('{table}',{fields})) as value from {p}{table} {where}""")
     native=f"""with sets as (select source_observation_id,list(value order by value) facts
         from ({" union all ".join(claims)}) group by 1)
         select source_record_id,'native_fact_changed','source_record',to_json(row(native_class_code,native_class_label,native_status,
-             legal_start_date,legal_end_date,operational_start_date,operational_end_date,registration_start_date,registration_end_date,
-             source_updated_date,facts)) from {p}source_observation left join sets using(source_observation_id)"""
+             case when e.source_product_id not like 'ord/%' then
+               to_json(row(legal_start_date,legal_end_date,operational_start_date,operational_end_date)) end,
+             registration_start_date,registration_end_date,source_updated_date,facts))
+        from {p}source_observation join {p}source_edition e using(source_edition_id)
+        left join sets using(source_observation_id)"""
     claims = ["("+native+")"]
     claims.extend([
         f"""select source_record_id,'classification_changed','source_record',to_json(row(record_kind,service_category,service_category_rule)) from {p}source_observation""",
@@ -196,8 +204,10 @@ def signatures(p):
         f"""select source_record_id,'lookup_changed','geography',to_json(row(source_field,ordinal,postcode,postcode_lookup_outcome,
               postcode_lookup_source_edition_id,postcode_lookup_rule)) from {p}source_address join {p}source_observation using(source_observation_id)""",
         f"""select assertion_comparison_key,'native_fact_changed','assertion',to_json(row(subject_record_id,target_record_id,
-              source_field,native_relation_code,native_relation_label,native_status,target_role_code,target_role_instance_id,
-              legal_start_date,legal_end_date,operational_start_date,operational_end_date)) from {p}source_relationship""",
+              r.source_field,native_relation_code,native_relation_label,native_status,target_role_code,target_role_instance_id,
+              coalesce(a.value_text,to_json(row(legal_start_date,legal_end_date,operational_start_date,operational_end_date))::varchar)))
+              from {p}source_relationship r left join {p}source_attribute a on a.source_observation_id=r.subject_observation_id
+                and a.source_field=r.source_locator||'.Date' and a.attribute_key='native_relationship_intervals'""",
         f"""select k('fs1',e.source_product_id,o.source_record_id,a.source_field),'provider_text_changed','assertion_field',
               to_json(row(a.value_text,a.value_presence)) from {p}source_attribute a
               join {p}source_observation o using(source_observation_id) join {p}source_edition e using(source_edition_id)
@@ -234,8 +244,8 @@ def semantic_delta(db,previous):
     result={}
     if term.is_file():
         db.execute(f"create view old_reference_term as select * from read_parquet({literal(term)})")
-        result["match-input-1"] = db.execute("""with a as (select distinct match_input_fingerprint key
-            from old_reference_term where current_eligible), b as (select distinct match_input_fingerprint key
+        result["match-input-1"] = db.execute("""with a as (select distinct match_input_fingerprint as key
+            from old_reference_term where current_eligible), b as (select distinct match_input_fingerprint as key
             from reference_term where current_eligible)
             select count(*) filter(where a.key is null) gained,count(*) filter(where b.key is null) lost
             from a full join b using(key)""").fetchall()[0]
@@ -271,7 +281,7 @@ def compare(db,build,previous=None,v1=None):
     report["identity_change_details"]=structural(db,w,old,build)
     report["semantic_inputs"]=semantic_delta(db,previous)
     for row in rows(db,f"""with a as ({signatures('old_')}),b as ({signatures('')}),
-        changes as (select id,reason,typ,a.sig previous,b.sig current,
+        changes as (select id,reason,typ,a.sig previous,b.sig as current,
           case when a.sig is null then 'added' when b.sig is null then 'absent'
                when reason in ('membership_changed','provenance_changed','rule_changed') then reason
                else 'attributes_changed' end kind

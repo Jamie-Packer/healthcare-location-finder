@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
 from ingest.v2.filters import FILTER_VERSION, canonical_filters, witnesses
-from ingest.v2.identity import normalise
+from ingest.v2.identity import normalise, postcode
 from ingest.v2.storage import literal
 
 MAX_DETAIL_ROWS = 200_000
@@ -60,8 +60,7 @@ def find(catalogue, text, facets):
                     where e.entity_type <> 'location_group'
                     and (contains(e.search_text, ?) or contains(norm(e.display_name), ?)
                          or contains(upper(e.code), ?))
-                    and (not ? or (e.entity_type='organisation' and e.location_group_count=0)
-                         or exists(select 1 from available a where
+                    and (not ? or exists(select 1 from available a where
                            a.facet=case e.entity_type when 'organisation' then 'organisation'
                               when 'postcode' then 'postcode' when 'country' then 'country' else 'area' end
                            and a.facet_value=case e.entity_type when 'postcode' then e.code
@@ -125,11 +124,14 @@ def detail(catalogue, filters, group):
 
 
 def related_claims(catalogue, group, ids):
-    with query(catalogue, "source_relationship", "source_edition", "entity_location") as db:
+    with query(catalogue, "source_relationship", "source_edition", "entity_location", "source_attribute") as db:
         return db.execute("""select r.*, e.publisher, e.source_product_id, e.published_date,
-                l.association_state,l.eligibility_basis,l.freshness_state,l.evaluation_date
+                l.association_state,l.eligibility_basis,l.freshness_state,l.evaluation_date,
+                a.value_text as native_intervals
             from source_relationship r join source_edition e using(source_edition_id)
             join entity_location l using(assertion_id)
+            left join source_attribute a on a.source_observation_id=r.subject_observation_id
+                and a.source_field=r.source_locator||'.Date' and a.attribute_key='native_relationship_intervals'
             where l.location_group_id=? and r.assertion_id in (select unnest(?))
             order by r.assertion_id""", [group, list(ids)]).df()
 
@@ -142,9 +144,10 @@ def historical(catalogue, text):
         return db.execute("""select reference_build_id, reference_term_id, term_text, term_kind, evidence_scope,
                 identifier_system, source_record_id, source_observation_id, claim_table, claim_id
             from reference_term where is_historical and
-            (contains(term_normalised, ?) or contains(upper(term_text), ?))
+            (contains(term_normalised, ?) or contains(upper(term_text), ?)
+             or (term_kind='postcode' and term_normalised=?))
             order by term_text, source_record_id, reference_term_id limit 100""",
-            [value, text.strip().upper()]).df()
+            [value, text.strip().upper(), postcode(text)]).df()
 
 
 def excel(db, summary, detail_sql, metadata):

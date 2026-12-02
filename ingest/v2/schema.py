@@ -174,7 +174,9 @@ def references(table):
 def contract():
     return dict(
         schema_version=VERSION,
-        tables=[dict(name=t,csv=t+".csv",parquet=t+".parquet",primary_key=[primary(t)],
+        release_artifacts={"tables":"parquet","verification":"manifest.json","metadata":METADATA,
+                           "last_good_cache":"source-cache.zip"},
+        tables=[dict(name=t,parquet=t+".parquet",primary_key=[primary(t)],
                      columns=[dict(name=n,type=SQL_TYPES[k[0]],nullable=k.endswith("?"),
                                    allowed_values=enum_values(t,n)) for n,k in columns(t)],
                      references=references(t)) for t in TABLES],
@@ -185,7 +187,7 @@ def contract():
                             "flags":"text true or false","semantic_key":"mi1","semantic_fields":MATCH_INPUT_FIELDS},
             group_export={"key":["reference_build_id","location_group_id"],"display_separator":"LF",
                           "keyword_components":["eligible names and aliases","current associated organisation names",
-                                                "compact postcodes","qualified codes"],
+                                                "compact postcodes","qualified native codes"],
                           "stopwords":STOPWORDS},
             member_filter={"within_facet":"or","across_facets":"and","require":"same member and compatible route"},
         ),

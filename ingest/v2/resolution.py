@@ -86,7 +86,7 @@ def organisations(db,w,enable_address):
             propose(0,a,b,"qualified_identifier",[(s,"identity_claim","source_identifier",c)
                     for s,r in (("left",a),("right",b)) for c in by_owner[r]])
     publics={r["code"]:r for r in org.values() if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") and r["state"]=="active"}
-    current_names={r["rid"]:r["names"] for r in rows(db,"""select rid,count(distinct norm) names
+    current_names={r["rid"]:r["names"] for r in rows(db,"""select rid,count(distinct norm) as names
           from profiles where kind='organisation' and state='active' group by rid""")}
     native_claims={oid:claim for oid,claim in db.execute("""select source_observation_id,min(source_identifier_id)
         from source_identifier where identifier_role='native_id' group by 1""").fetchall()}
@@ -199,7 +199,7 @@ def locations(db,w,orgs):
     graph=Components(sites)
     parents=defaultdict(set)
     parent_claims=defaultdict(set)
-    for r in rows(db,"""select distinct subject_record_id rid,target_record_id target, assertion_id
+    for r in rows(db,"""select distinct subject_record_id rid,target_record_id as target, assertion_id
                        from source_relationship join selected on subject_observation_id=oid
                        where interpretation_kind in ('operator_of_source_record','registered_provider_of_source_record')"""):
         if r["target"] in orgs:
@@ -230,7 +230,10 @@ def locations(db,w,orgs):
                      reason,SITE_RULE,evidence)
             if accepted:
                 graph.join(a,b)
-                site_basis[b]="source_cross_reference" if direct else reason
+                basis = "source_cross_reference" if direct else reason
+                site_basis[b] = basis
+                if direct or a not in site_basis:
+                    site_basis[a] = basis
     groups=defaultdict(list)
     for unit in graph.groups():
         anchor=min(unit,key=lambda r:(sites[r]["ns"]!="ods",sites[r]["ns"] not in ("phs_hospital","phs_practice"),

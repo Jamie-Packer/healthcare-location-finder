@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import requests
 from .identity import canonical, checksum, key, calendar
 from .products import read_product, read_projection
+from .facts import observation_state
 
 VERSION = "ord-public-fields-2"
 PRODUCT = "ord/organisation"
@@ -43,8 +44,8 @@ def universe(root, projection=None, evaluation=None):
     codes = set()
     for _, row in records:
         code = row["code"].strip().upper()
-        end, start = calendar(row.get("legal_end")), calendar(row.get("legal_start"))
-        if CODES.fullmatch(code) and (not end or end > evaluation) and (not start or start <= evaluation):
+        state, _, _ = observation_state("ods/wlhbsite", row, "independent_record", evaluation)
+        if CODES.fullmatch(code) and state == "active":
             codes.add(code)
     return sorted(codes)
 
@@ -86,10 +87,16 @@ def load(path, codes, run=None, branch=None, commit=None):
     artifact=json.loads(path.read_text(encoding="utf-8"))
     meta=artifact["manifest"]
     entries=artifact["entries"]
-    if (meta["version"]!=VERSION or meta["universe"]!=checksum(sorted(codes)) or meta["age_days"] != AGE_DAYS or
+    if (meta["version"]!=VERSION or meta["age_days"] != AGE_DAYS or
             meta["entries_sha256"]!=checksum(entries) or (run and str(meta["run"])!=str(run)) or
             (branch and meta["branch"]!=branch) or (commit and meta["commit"]!=commit)):
         raise ValueError("Incompatible lookup artifact")
+    eligible = meta.get("eligible_codes")
+    if eligible is not None and (
+        eligible != sorted(set(eligible)) or meta["universe"] != checksum(eligible) or
+        any(not CODES.fullmatch(code) for code in eligible) or not set(eligible) <= entries.keys()
+    ):
+        raise ValueError("Invalid eligible lookup universe")
     for code,r in entries.items():
         successful = r["last_success_at"]
         if (r.keys()!=blank().keys() or not CODES.fullmatch(code) or r["lookup_outcome"] not in OUTCOMES
@@ -99,12 +106,27 @@ def load(path, codes, run=None, branch=None, commit=None):
             if not successful or r["facts"]["code"]!=code:
                 raise ValueError("Invalid lookup owner")
             check_projection(r["facts"])
-        if r["last_attempt_at"] and successful and instant(successful)>instant(r["last_attempt_at"]):
-            raise ValueError("Lookup success is newer than its attempt")
-    if not set(codes)<=entries.keys():
-        raise ValueError("Incomplete eligible lookup universe")
+        attempt = instant(r["last_attempt_at"]) if r["last_attempt_at"] else None
+        success = instant(successful) if successful else None
+        outcome = r["lookup_outcome"]
+        # Older artifacts reset skipped outcomes but still kept their clocks.
+        if eligible is None and outcome == "not_attempted" and attempt is not None:
+            if attempt == success:
+                outcome = "success_nonempty" if r["facts"] is not None else "success_empty"
+            else:
+                outcome = "failed"
+                r["failure_reason"] = "previous_failure_reason_unavailable"
+            r["lookup_outcome"] = outcome
+        if ((success is not None and (attempt is None or success > attempt)) or
+                (outcome == "not_attempted") != (attempt is None) or
+                (outcome == "failed") != bool(r["failure_reason"]) or
+                (outcome.startswith("success") and (success is None or attempt != success or
+                 (outcome == "success_nonempty") != (r["facts"] is not None)))):
+            raise ValueError("Invalid lookup outcome or timestamps")
+    if eligible is not None and set(entries) != set(scoped_entries(eligible, entries)):
+        raise ValueError("Unexpected lookup entry")
     instant(meta["checked_at"])
-    return entries
+    return scoped_entries(codes, entries)
 
 
 def check_projection(facts):
@@ -145,11 +167,16 @@ def instant(value):
     return stamp
 
 
+def scoped_entries(codes, prior):
+    eligible = set(codes)
+    targets = {rel["target"] for code in eligible
+               for rel in (prior.get(code, {}).get("facts") or {}).get("relationships", [])}
+    return {code: dict(prior.get(code, blank())) for code in sorted(eligible | targets)}
+
+
 def sweep(codes, prior, fetch, budget=600, now=utc, clock=time.monotonic):
-    entries={c:dict(prior.get(c,blank())) for c in set(codes) | {
-        rel["target"] for c in codes for rel in (prior.get(c,{}).get("facts") or {}).get("relationships",[])}}
-    for r in entries.values():
-        r.update(lookup_outcome="not_attempted",failure_reason=None)
+    codes = set(codes)
+    entries = scoped_entries(codes, prior)
     def order(c):
         r=entries[c]
         return (r["last_attempt_at"] or "",r["last_success_at"] or "",c)
@@ -169,12 +196,13 @@ def sweep(codes, prior, fetch, budget=600, now=utc, clock=time.monotonic):
                     record.update(lookup_outcome="failed",failure_reason=error)
                 else:
                     record.update(facts=facts,response_sha256=checksum(facts),last_success_at=record["last_attempt_at"],
+                                  failure_reason=None,
                                   lookup_outcome="success_nonempty" if facts else "success_empty")
                     if code in codes:
                         new={r["target"] for r in (facts or {}).get("relationships",[])}-entries.keys()
                         entries.update({c:blank() for c in new})
                         pending=sorted(pending+list(new),key=order)
-    return entries
+    return scoped_entries(codes, entries)
 
 
 def fetcher():
@@ -232,6 +260,38 @@ def ledger(codes, entries, evaluation):
             "requests":requests_}
 
 
+def applicable_intervals(intervals, day):
+    """Select one typed interval per family. The source attributes retain the full list."""
+    selected = {}
+    malformed = set()
+    for family in ("Legal", "Operational"):
+        candidates = []
+        for typ, raw_start, raw_end in intervals:
+            if typ != family:
+                continue
+            start, end = calendar(raw_start), calendar(raw_end)
+            invalid = ((raw_start and start is None) or (raw_end and end is None) or
+                       (start is not None and end is not None and start > end))
+            if invalid:
+                rank = (1, 0, 0)
+            elif end is not None and end <= day:
+                rank = (3, -end.toordinal(), 0)
+            elif start is not None and start > day:
+                rank = (2, start.toordinal(), 0)
+            else:
+                rank = (0, -start.toordinal() if start else 0, -end.toordinal() if end else -date.max.toordinal())
+            candidates.append((rank, canonical([raw_start, raw_end]), raw_start, raw_end))
+        if candidates:
+            rank, _, raw_start, raw_end = min(candidates)
+            key = family.lower()
+            selected[key+"_start"] = raw_start
+            selected[key+"_end"] = raw_end
+            if rank[0] == 1:
+                malformed.add(key)
+    governing = "operational" if "operational_start" in selected else "legal"
+    return selected, governing in malformed
+
+
 def include(facts, requests_, entries):
     for request in requests_["requests"]:
         code=request["canonical_identifier"]
@@ -253,19 +313,24 @@ def include(facts, requests_, entries):
         row.update({key:value for field,key in (("AddrLn1","address_1"),("AddrLn2","address_2"),("AddrLn3","address_3"),
                    ("Town","town"),("PostCode","postcode"),("Country","country_name"),("UPRN","uprn"))
                    if (value:=record["premises"].get(field)) is not None})
-        for typ,start,end in record["dates"]:
-            if typ in ("Legal","Operational"):
-                row.update({typ.lower()+"_start":start,typ.lower()+"_end":end})
+        dates, _ = applicable_intervals(record["dates"], facts.evaluation)
+        row.update(dates)
         kind={"RC1":"organisation","RC2":"site"}.get(record["record_class"],"unknown")
-        oid=facts.observe(rid,"ods",row,"code",kind)
+        attributes = []
+        if record["dates"]:
+            attributes.append(("Date", "native_date_intervals", 0, "reference", canonical(record["dates"])))
+        for index, relationship in enumerate(record["relationships"]):
+            if relationship["dates"]:
+                path = f"Rels.Rel[{index}].Date"
+                attributes.append((path, "native_relationship_intervals", 0, "reference",
+                                   canonical(relationship["dates"])))
+        oid=facts.observe(rid,"ods",row,"code",kind,retained_attributes=attributes)
         exact = set()
         for index,r in enumerate(record["relationships"]):
             target=facts.record("area_ods" if r["code"]=="RE5" else "ods",r["target"])
             label, interpretation = RELATIONSHIPS.get(r["code"],(None,"other"))
-            dates={}
-            for typ,start,end in r["dates"]:
-                if typ in ("Legal","Operational"):
-                    dates.update({typ.lower()+"_start_date":calendar(start),typ.lower()+"_end_date":calendar(end)})
+            intervals, malformed = applicable_intervals(r["dates"], facts.evaluation)
+            dates = {name+"_date": calendar(value) for name, value in intervals.items()}
             native=r["instance"]
             field="Rels.Rel"
             scheme="native-instance-1" if native else "endpoint-field-bucket-1"
@@ -274,6 +339,11 @@ def include(facts, requests_, entries):
             if aid in exact:
                 continue
             exact.add(aid)
+            if malformed:
+                path = f"Rels.Rel[{index}].Date"
+                facts.w.add("source_attribute", source_attribute_id=key("st1",oid,path,"1"),
+                    source_observation_id=oid, source_field=path, attribute_key="relationship_date_issue",
+                    ordinal=1, value_type="text", value_text="invalid_applicable_interval", value_presence="value")
             facts.w.add("source_relationship",assertion_id=aid,
                 source_edition_id=eid,subject_record_id=rid,subject_observation_id=oid,target_record_id=target,
                 native_relationship_id=native,assertion_comparison_scheme=scheme,
@@ -296,8 +366,9 @@ def outcome_totals(entries):
 
 
 def write_artifact(path,codes,entries,branch=None):
-    entries = dict(sorted(entries.items()))
-    meta=dict(version=VERSION,universe=checksum(sorted(codes)),entries_sha256=checksum(entries),checked_at=utc(),
+    codes = sorted(set(codes))
+    entries = scoped_entries(codes, entries)
+    meta=dict(version=VERSION,eligible_codes=codes,universe=checksum(codes),entries_sha256=checksum(entries),checked_at=utc(),
               age_days=AGE_DAYS,run=os.getenv("GITHUB_RUN_ID"),branch=branch or os.getenv("GITHUB_REF_NAME"),
               commit=os.getenv("GITHUB_SHA"))
     path.parent.mkdir(parents=True,exist_ok=True)

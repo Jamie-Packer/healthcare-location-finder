@@ -1,9 +1,20 @@
 {
   "schema_version": "2.0.0",
+  "release_artifacts": {
+    "tables": "parquet",
+    "verification": "manifest.json",
+    "metadata": [
+      "acquisition_status.json",
+      "release_diff.json",
+      "coverage.md",
+      "ATTRIBUTION.md",
+      "data_dictionary.md"
+    ],
+    "last_good_cache": "source-cache.zip"
+  },
   "tables": [
     {
       "name": "source_edition",
-      "csv": "source_edition.csv",
       "parquet": "source_edition.parquet",
       "primary_key": [
         "source_edition_id"
@@ -81,7 +92,6 @@
     },
     {
       "name": "source_record",
-      "csv": "source_record.csv",
       "parquet": "source_record.parquet",
       "primary_key": [
         "source_record_id"
@@ -139,7 +149,6 @@
     },
     {
       "name": "source_observation",
-      "csv": "source_observation.csv",
       "parquet": "source_observation.parquet",
       "primary_key": [
         "source_observation_id"
@@ -304,7 +313,6 @@
     },
     {
       "name": "source_name",
-      "csv": "source_name.csv",
       "parquet": "source_name.parquet",
       "primary_key": [
         "source_name_id"
@@ -371,7 +379,6 @@
     },
     {
       "name": "source_identifier",
-      "csv": "source_identifier.csv",
       "parquet": "source_identifier.parquet",
       "primary_key": [
         "source_identifier_id"
@@ -446,7 +453,6 @@
     },
     {
       "name": "source_address",
-      "csv": "source_address.csv",
       "parquet": "source_address.parquet",
       "primary_key": [
         "source_address_id"
@@ -586,7 +592,6 @@
     },
     {
       "name": "source_attribute",
-      "csv": "source_attribute.csv",
       "parquet": "source_attribute.parquet",
       "primary_key": [
         "source_attribute_id"
@@ -659,7 +664,6 @@
     },
     {
       "name": "source_relationship",
-      "csv": "source_relationship.csv",
       "parquet": "source_relationship.parquet",
       "primary_key": [
         "assertion_id"
@@ -845,7 +849,6 @@
     },
     {
       "name": "location_group",
-      "csv": "location_group.csv",
       "parquet": "location_group.parquet",
       "primary_key": [
         "location_group_id"
@@ -971,7 +974,6 @@
     },
     {
       "name": "location_record",
-      "csv": "location_record.csv",
       "parquet": "location_record.parquet",
       "primary_key": [
         "location_record_id"
@@ -1056,7 +1058,6 @@
     },
     {
       "name": "organisation",
-      "csv": "organisation.csv",
       "parquet": "organisation.parquet",
       "primary_key": [
         "organisation_id"
@@ -1151,7 +1152,6 @@
     },
     {
       "name": "organisation_record",
-      "csv": "organisation_record.csv",
       "parquet": "organisation_record.parquet",
       "primary_key": [
         "organisation_record_id"
@@ -1207,7 +1207,6 @@
     },
     {
       "name": "search_entity",
-      "csv": "search_entity.csv",
       "parquet": "search_entity.parquet",
       "primary_key": [
         "entity_id"
@@ -1292,7 +1291,6 @@
     },
     {
       "name": "entity_alias",
-      "csv": "entity_alias.csv",
       "parquet": "entity_alias.parquet",
       "primary_key": [
         "alias_id"
@@ -1364,7 +1362,6 @@
     },
     {
       "name": "entity_identifier",
-      "csv": "entity_identifier.csv",
       "parquet": "entity_identifier.parquet",
       "primary_key": [
         "entity_identifier_id"
@@ -1440,7 +1437,6 @@
     },
     {
       "name": "entity_location",
-      "csv": "entity_location.csv",
       "parquet": "entity_location.parquet",
       "primary_key": [
         "entity_location_id"
@@ -1622,7 +1618,6 @@
     },
     {
       "name": "identity_changes",
-      "csv": "identity_changes.csv",
       "parquet": "identity_changes.parquet",
       "primary_key": [
         "identity_change_id"
@@ -1738,7 +1733,6 @@
     },
     {
       "name": "entity_changes",
-      "csv": "entity_changes.csv",
       "parquet": "entity_changes.parquet",
       "primary_key": [
         "entity_change_id"
@@ -1829,7 +1823,6 @@
     },
     {
       "name": "resolution_decision",
-      "csv": "resolution_decision.csv",
       "parquet": "resolution_decision.parquet",
       "primary_key": [
         "resolution_decision_id"
@@ -1919,7 +1912,6 @@
     },
     {
       "name": "resolution_evidence",
-      "csv": "resolution_evidence.csv",
       "parquet": "resolution_evidence.parquet",
       "primary_key": [
         "resolution_evidence_id"
@@ -2338,7 +2330,7 @@
         "eligible names and aliases",
         "current associated organisation names",
         "compact postcodes",
-        "qualified codes"
+        "qualified native codes"
       ],
       "stopwords": [
         "A",

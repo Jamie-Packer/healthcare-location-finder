@@ -1,7 +1,7 @@
 """Validate materialised consumer interfaces against their base evidence."""
 
 from .checks import reject
-from .schema import ASSETS, SQL_TYPES, TERM_EXACT_FIELDS, columns
+from .schema import ASSETS, MATCH_INPUT_FIELDS, SQL_TYPES, TERM_EXACT_FIELDS, columns
 from .storage import literal
 
 
@@ -46,6 +46,25 @@ def verify_terms(db):
           or t.term_kind not in ('name','identifier','postcode','address','geography')
           or t.evidence_scope not in ('member_record','group_only','organisation_only','postcode','address','geography')
           or t.match_input_fingerprint_scheme<>'match-input-1'""")
+    semantic_args = ",".join(
+        f"lower(t.{n}::varchar)" if n in ("current_eligible", "is_historical")
+        else "semantic_role" if n == "semantic_role" else f"t.{n}" for n in MATCH_INPUT_FIELDS
+    )
+    reject(db, "match input fingerprint", f"""with inputs as (
+        select t.*, case t.source_projection_table
+          when 'entity_alias' then to_json([n.source_field,coalesce(n.name_kind,t.derivation_rule)])
+          when 'entity_identifier' then to_json([i.source_field,coalesce(i.identifier_role,t.derivation_rule)])
+          when 'entity_location' then to_json([l.association_type,l.geography_basis,l.derivation_rule])
+          when 'source_name' then to_json([n.source_field,n.name_kind])
+          when 'source_identifier' then to_json([i.source_field,i.identifier_role])
+          when 'source_address' then to_json([a.source_field,a.address_role])
+        end::varchar as semantic_role
+        from reference_term t
+        left join source_name n on t.claim_table='source_name' and n.source_name_id=t.claim_id
+        left join source_identifier i on t.claim_table='source_identifier' and i.source_identifier_id=t.claim_id
+        left join source_address a on t.claim_table='source_address' and a.source_address_id=t.claim_id
+        left join entity_location l using(entity_location_id)
+        ) select 1 from inputs t where match_input_fingerprint is distinct from k('mi1',{semantic_args})""")
     claims = ("source_name","source_identifier","source_address")
     reject(db,"term claim table",f"""select 1 from reference_term where claim_table not in
             ({','.join(literal(n) for n in claims)})""")

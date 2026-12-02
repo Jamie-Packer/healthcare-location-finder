@@ -12,7 +12,7 @@ from ingest.registry import SPECS
 from . import bridge
 from .github import GitHub
 from .intake import acquire, cached_inputs
-from .package import ZIP, write_json
+from .package import write_json
 from .products import projection_path
 from .publisher import build
 from .release_io import ROOT, READ_ERRORS, bound_manifest, download, parse_pointer, repository, asset_url

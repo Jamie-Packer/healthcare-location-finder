@@ -108,7 +108,7 @@ def test_workflows_share_one_serial_v2_writer():
     promotion = yaml.safe_load((root/"reference_v2_promote.yml").read_text(encoding="utf-8"))
     cache = yaml.safe_load((root/"ods_bridge_cache.yml").read_text(encoding="utf-8"))
     assert refresh["jobs"]["promote"]["uses"] == "./.github/workflows/reference_v2_promote.yml"
-    assert promotion["concurrency"] == {"group":"reference-v2-channel-promotion","cancel-in-progress":False}
+    assert promotion["jobs"]["promote"]["concurrency"] == {"group":"reference-v2-channel-promotion","cancel-in-progress":False}
     assert refresh["jobs"]["build"]["permissions"] == {"contents":"read","actions":"read"}
     assert cache["jobs"]["collect"]["permissions"] == {"contents":"read","actions":"read"}
     for name in ("refresh.yml","reference_v2_promote.yml","ods_bridge_cache.yml"):

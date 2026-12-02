@@ -88,17 +88,21 @@ def interfaces(db, build):
         case when l.association_type='organisation_assertion' then 'organisation_assertion' else 'geography' end,
         case when l.assertion_id is not null then 'source_relationship' when l.source_address_id is not null then
         'source_address' else 'source_observation' end,coalesce(l.assertion_id,l.source_address_id,l.evidence_observation_id),
-        coalesce(r.native_relation_label,r.native_relation_code,l.geography_basis,l.association_type),e.display_name,
+        case when l.association_type='postcode' then 'postcode:'||a.postcode_lookup_outcome
+             else coalesce(r.native_relation_label,r.native_relation_code,l.geography_basis,l.association_type) end,
+        e.display_name,
         e.code_system,e.organisation_id,l.relation_kind,l.current_eligible,l.derivation_rule
         from entity_location l join search_entity e using(entity_id) left join source_relationship r using(assertion_id)
         left join source_address a using(source_address_id) where l.association_type<>'self'""")
     stop=",".join(literal(x) for x in STOPWORDS)
     db.execute(f"""create table components as select * exclude(component) replace ('keyword_component' as detail_kind,
         'group-keywords-1' as derivation_rule, component as value_text)
-        from (select *, case when detail_kind='identifier' or native_label='postcode' then value_text else
+        from (select *, case when detail_kind='identifier' then identifier_system||':'||value_text
+        when starts_with(native_label,'postcode:') then value_text else
         array_to_string(list_filter(string_split(norm(value_text),' '),lambda v: v not in ({stop})),' ') end component
-        from details where current_eligible and (detail_kind in ('name','identifier','organisation_assertion') or
-        (detail_kind='geography' and native_label='postcode'))) x where nullif(component,'') is not null""")
+        from details where current_eligible and (detail_kind in ('name','organisation_assertion') or
+        (detail_kind='identifier' and native_label='native_id') or
+        (detail_kind='geography' and starts_with(native_label,'postcode:')))) x where nullif(component,'') is not null""")
     db.execute(f"""create view group_member_detail as select * from details union select * from components
         union all select {bid},location_group_id,null,null,'keyword_component',null,null,'group identifier fallback',
         'Group '||location_group_id,null,null,null,true,'group-keywords-1' from location_group g

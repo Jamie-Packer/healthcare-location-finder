@@ -2,7 +2,6 @@ from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import zipfile
 
 import duckdb
 import pytest
@@ -11,7 +10,7 @@ from ingest.v2 import bridge
 from ingest.v2.checks import validate
 from ingest.v2.facts import Facts
 from ingest.v2.identity import key
-from ingest.v2.package import verify
+from ingest.v2.package import asset, verify, write_json
 from ingest.v2.projection import project
 from ingest.v2.publisher import build
 from ingest.v2.resolution import resolve
@@ -72,6 +71,8 @@ def test_validator_rejects_missing_mapping_half_code_and_wrong_claim_owner(stage
         ("""update resolution_evidence set evidence_id=(select min(source_identifier_id) from source_identifier)
             where evidence_table='source_identifier' and evidence_side='left'""","resolution evidence target"),
         ("delete from entity_alias where is_preferred","preferred alias"),
+        ("update resolution_decision set right_record_id=null where decision_kind='location_identity_link'",
+         "decision direction"),
     ]
     for sql,message in cases:
         stage_db.execute("begin transaction")
@@ -91,8 +92,7 @@ def test_provider_field_blank_and_unrelated_bulk_edit_compare_at_native_grain(v2
     cqc.write_text("\n".join([header,*reversed(rows)]).replace("Example Nursing Home","Example Nursing Centre")+"\n",encoding="utf-8")
     dest=tmp_path/"adjacent"
     build(raw,dest,fixtures=True,previous=v2_release,now=datetime(2026,12,3,tzinfo=timezone.utc))
-    with zipfile.ZipFile(dest/"location-reference-bundle.zip") as archive:
-        diff=json.loads(archive.read("release_diff.json"))
+    diff=json.loads((dest/"release_diff.json").read_bytes())
     assert diff["comparison_kind"]=="adjacent_v2"
     assert any(d["reasons"]==["provider_text_changed"] and d["previous_claims"] and d["claims"]
                for d in diff["identity_change_details"].values())
@@ -118,10 +118,15 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
                   updated="2026-11-01",dates=[["Operational","2009-01-01",None]],
                   roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],premises={},
                   relationships=[dict(code="RE6",instance="000828",status="Active",target="7A4",
-                                      target_role="RO142",role_instance="0048",dates=[["Operational","2009-01-01",None]]),
+                                      target_role="RO142",role_instance="0048",
+                                      dates=[["Legal","2006-01-01","2008-01-01"],
+                                             ["Operational","2009-01-01",None],
+                                             ["Operational","2011-01-01","2012-01-01"]]),
+                                 dict(code="RE6",instance="000830",status="Inactive",target="7A4",
+                                      target_role="RO142",role_instance=None,dates=[["Legal","2000-01-01","2008-01-01"]]),
                                  dict(code="RE5",instance="000829",status="Active",target="W001",
                                       target_role="RO185",role_instance="0049",dates=[])])
-    entries={code:dict(bridge.blank(),facts=response,last_success_at="2026-11-04T10:00:00Z",
+    entries={code:dict(bridge.blank(),lookup_outcome="success_nonempty",facts=response,last_success_at="2026-11-04T10:00:00Z",
                        last_attempt_at="2026-11-04T10:00:00Z",response_sha256=bridge.checksum(response))}
     artifact=tmp_path/"ord.json"
     bridge.write_artifact(artifact,codes,entries)
@@ -136,6 +141,16 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
             validate(db)
             assert db.execute("""select interpretation_kind,target_role_code from source_relationship
                      where native_relationship_id='000829'""").fetchall()==[("geography_of_source_record","RO185")]
+            assert db.execute("""select association_state,eligibility_basis from entity_location
+                join source_relationship using(assertion_id) where native_relationship_id='000830'""").fetchall() == [
+                ("historical", "explicit_ended")
+            ]
+            assert db.execute("""select r.operational_start_date,r.operational_end_date,a.value_text
+                from source_relationship r join source_attribute a on a.source_observation_id=r.subject_observation_id
+                and a.source_field=r.source_locator||'.Date'
+                where r.native_relationship_id='000828' and a.attribute_key='native_relationship_intervals'""").fetchone() == (
+                date(2009,1,1), None, bridge.canonical(response["relationships"][0]["dates"])
+            )
             facts.append(db.execute("""select r.assertion_id,l.association_state,l.freshness_state,
                     l.current_eligible,r.target_role_instance_id from entity_location l
                     join source_relationship r using(assertion_id) where r.native_relationship_id='000828'""").fetchall()[0])
@@ -167,4 +182,109 @@ def test_non_empty_closed_terms_are_opt_in_and_do_not_acquire_a_group(v2_release
             from read_parquet(?) where term_text='Former Example Home'""",
             [str(v2_release/"reference_term.parquet")]).fetchall()
     assert terms==[(True,False,None,"source_name")]
-    assert verify(v2_release/"location-reference-bundle.zip", v2_release)["comparison_kind"]=="first_v2"
+    assert not list(v2_release.glob("*.csv"))
+    assert sorted(p.name for p in v2_release.glob("*.zip")) == ["source-cache.zip"]
+    assert verify(v2_release)["comparison_kind"]=="first_v2"
+
+
+def test_current_observation_policy_and_complete_pair_preference(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/ets"
+    facts.edition = stage_db.execute("select source_edition_id from source_edition where source_product_id='ods/ets'").fetchone()[0]
+    rows = (
+        ("DATE1", {"valid_to": "2020-01-01", "status": "ACTIVE"}, "active"),
+        ("DATE2", {"legal_end": "31/13/2020", "status": "ACTIVE"}, "unknown"),
+        ("DATE3", {"legal_start": "2027-01-01", "status": "ACTIVE"}, "unknown"),
+        ("DATE4", {"legal_end": "2020-01-01", "status": "ACTIVE"}, "unknown"),
+        ("DATE5", {"legal_end": "2020-01-01"}, "inactive"),
+        ("DATE1", {"name": "New incomplete", "postcode": "", "updated": "2026-11-01"}, "active"),
+    )
+    for code, edits, expected in rows:
+        row = dict(code=code, name="Earlier complete", postcode="TN24 0LZ", updated="2020-01-01")
+        row.update(edits)
+        facts.locator = code
+        oid = facts.observe(facts.record("ods", code), "ods", row, "code", "site")
+        writer.flush()
+        assert stage_db.execute("select record_state from source_observation where source_observation_id=?", [oid]).fetchone() == (expected,)
+    resolve(stage_db)
+    assert stage_db.execute("select code, label, pc from selected where code like 'DATE%'").fetchall() == [
+        ("DATE1", "Earlier complete", "TN240LZ")
+    ]
+    assert set(stage_db.execute("""select value_text from source_attribute where attribute_key='observation_date_issue'""").fetchall()) == {
+        ("unparseable_applicable_date",), ("status_date_conflict",), ("not_yet_effective",)
+    }
+
+
+def test_freshness_and_postcode_syntax_are_separate_from_area_lookup(stage_db):
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests":[]}, [{"product":"ons/postcodes","state":"cached"}])
+    validate(stage_db)
+    assert set(stage_db.execute("""select distinct l.association_type,l.eligibility_basis,l.freshness_state
+        from entity_location l join source_record r using(source_record_id)
+        where r.record_namespace='hsc_seed_site' and l.association_type in ('organisation_assertion','postcode')""").fetchall()) == {
+        ("organisation_assertion", "maintained_snapshot", "maintained_snapshot"),
+        ("postcode", "maintained_snapshot", "maintained_snapshot"),
+    }
+    assert stage_db.execute("""select distinct l.association_state,l.current_eligible,l.freshness_state
+        from entity_location l join source_address a using(source_address_id)
+        where l.geography_basis='postcode_lookup' and a.postcode_lookup_outcome='terminated'""").fetchall() == [
+        ("historical",False,"cached_usable")
+    ]
+
+
+def test_verifier_rejects_rehashed_bad_projections(v2_release, tmp_path):
+    release = tmp_path/"tampered"
+    shutil.copytree(v2_release, release)
+    path = release/"manifest.json"
+    manifest = json.loads(path.read_bytes())
+    write_json(path, dict(manifest, acquisition_mode="unexpected"))
+    with pytest.raises(ValueError, match="coverage manifest"):
+        verify(release)
+
+    members = {**manifest["cache_members"]}
+    first = next(iter(members))
+    members[first] = dict(members[first], sha256="0"*64)
+    write_json(path, dict(manifest, cache_members=members))
+    with pytest.raises(ValueError, match="cache member hash"):
+        verify(release)
+
+    term = release/"reference_term.parquet"
+    tampered = tmp_path/"term.parquet"
+    with duckdb.connect() as db:
+        db.execute(f"""copy (select * replace ('mi1_'||repeat('0',64) as match_input_fingerprint)
+            from read_parquet({literal(term)})) to {literal(tampered)} (format parquet)""")
+    tampered.replace(term)
+    manifest["assets"][term.name] = asset(term)
+    write_json(path, manifest)
+    with pytest.raises(ValueError, match="match input fingerprint"):
+        verify(release)
+
+
+def test_dbt_audits_against_the_integrated_candidate(v2_release):
+    from ingest.v2.relational import MODELS, TEMPLATES, selection_stages
+
+    with connect(":memory:") as db:
+        for table in ("source_record", "source_edition", "source_observation", "source_name",
+                      "source_address", "source_attribute", "source_identifier", "source_relationship",
+                      "location_record", "organisation_record", "search_entity", "entity_location", "entity_alias"):
+            db.execute(f"create view {table} as select * from read_parquet({literal(v2_release/(table+'.parquet'))})")
+        selection_stages(db)
+        for audit in sorted((MODELS.parent/"tests").glob("*.sql")):
+            sql = TEMPLATES.from_string(audit.read_text()).render(source=lambda _, table: table, ref=lambda name: name)
+            assert db.execute(sql).fetchall() == [], audit.name
+
+
+def test_scottish_source_area_accepts_prefixed_board_name(tmp_path):
+    raw = tmp_path/"raw"
+    shutil.copytree(ROOT/"dbt/fixtures", raw)
+    path = raw/"care_inspectorate/services.csv"
+    original = path.read_text(encoding="utf-8")
+    assert ",Lothian," in original
+    path.write_text(original.replace(",Lothian,", ",NHS Lothian,"), encoding="utf-8")
+    with connect(tmp_path/"board.duckdb") as db:
+        stage(db, raw, tmp_path, DATE)
+        resolve(db)
+        project(db, DATE, {"requests":[]})
+        assert db.execute("""select entity_id from search_entity where entity_type='health_board'
+             and display_name='NHS Lothian'""").fetchall() == [("area:scotland_health_board:S08000024",)]

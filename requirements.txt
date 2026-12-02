@@ -1,4 +1,4 @@
-duckdb>=1.1
+duckdb==2.0.1
 streamlit>=1.48,<2
 pyarrow>=17
 pandas>=2.2

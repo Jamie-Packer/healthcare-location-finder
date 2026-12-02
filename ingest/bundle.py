@@ -545,18 +545,18 @@ def _agree_with_parquet(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check a location reference bundle")
     parser.add_argument("command", choices=["verify"])
-    parser.add_argument("zip_path", type=Path)
+    parser.add_argument("path", type=Path, help="v2 release directory or legacy v1 bundle ZIP")
     parser.add_argument("--parquet", type=Path, default=None, help="Mart directory to compare with the CSV files")
     args = parser.parse_args()
     try:
-        with zipfile.ZipFile(args.zip_path) as archive:
-            version = json.loads(archive.read("manifest.json"))["schema_version"]
-        if version == "2.0.0":
+        if args.path.is_dir():
+            if args.parquet is not None:
+                raise ValueError("Pass the v2 release directory without --parquet")
             from ingest.v2.package import verify
-            manifest = verify(args.zip_path, args.parquet)
+            manifest = verify(args.path)
         else:
-            manifest = verify_zip(args.zip_path, args.parquet)
-    except (ValidationError,ValueError,KeyError,zipfile.BadZipFile) as exc:
+            manifest = verify_zip(args.path, args.parquet)
+    except (ValidationError,ValueError,KeyError,OSError,zipfile.BadZipFile) as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
     print(f"ok {manifest.get('build_id')} schema {manifest.get('schema_version')}")

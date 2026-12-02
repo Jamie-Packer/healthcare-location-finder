@@ -22,11 +22,12 @@ def test_lookup_exhaustion_progress_and_age(tmp_path):
     seen = []
     codes = ["W001","W002","W003","W004"]
     start = bridge.blank()
-    start.update(facts={"code":"W001"},response_sha256=bridge.checksum({"code":"W001"}),
+    start.update(lookup_outcome="success_nonempty",facts={"code":"W001"},response_sha256=bridge.checksum({"code":"W001"}),
                  last_attempt_at="2026-11-01T08:00:00Z",last_success_at="2026-11-01T08:00:00Z")
     prior = {"W001":start}
     first = pass_once(codes,prior)
     assert set(seen)=={"W002","W003"}
+    assert first["W001"] == prior["W001"]
     seen.clear()
     second = pass_once(codes,first)
     assert set(seen)=={"W004","W001"}
@@ -46,8 +47,8 @@ def test_lookup_empty_success_is_distinct_and_resets_check(tmp_path):
     row=bridge.ledger(codes,loaded,date(2026,12,2))["requests"][0]
     assert row["lookup_outcome"]=="success_empty" and row["source_edition_id"] is None
     assert row["cache_age_days"]==0 and row["response_sha256"]
-    with pytest.raises(ValueError):
-        bridge.load(path,["W002"])
+    assert bridge.load(path, ["W001", "W002"]) == {**loaded, "W002": bridge.blank()}
+    assert bridge.load(path, ["W002"]) == {"W002": bridge.blank()}
 
 
 def test_cross_run_artifact_binding_rejects_wrong_branch_workflow_commit_and_age(tmp_path,monkeypatch):
@@ -170,7 +171,7 @@ def test_idempotent_release_and_pointer_cas(v2_release,tmp_path,monkeypatch):
     m=stable_metadata(v2_release)
     root=tmp_path/"prepared"
     root.mkdir()
-    for name in (*m["assets"],promote.ZIP,promote.ZIP+".sha256"):
+    for name in (*m["assets"], *m["metadata"]):
         (root/name).write_bytes(b"test "+name.encode())
     manifest=root/"manifest.json"
     manifest.write_text(json.dumps(m),encoding="utf-8")
@@ -183,15 +184,15 @@ def test_idempotent_release_and_pointer_cas(v2_release,tmp_path,monkeypatch):
     assert api.pointer()==(raw,sha)
     with pytest.raises(ValueError,match="stale"):
         promote.publish(api,expected=None,expected_manifest=original,root=root,work=tmp_path)
-    (root/promote.ZIP).write_bytes(b"changed")
-    with pytest.raises(ValueError,match="different release package"):
+    (root/"coverage.md").write_bytes(b"changed")
+    with pytest.raises(ValueError,match="Existing release bytes differ"):
         promote.publish(api,expected=sha,expected_manifest=original,root=root,work=tmp_path)
     old=dict(m,build_id="20261201T090000Z-123456789abc-r60-a1",built_at="2026-12-01T09:00:00+00:00",
              producing_run="60",producing_attempt="1")
     old_raw=json.dumps(old).encode()
     def rollback(api,tag,expected,scratch):
         (scratch/"manifest.json").write_bytes(old_raw)
-        return old,digest(old_raw),"0"*64
+        return old,digest(old_raw)
     monkeypatch.setattr(promote,"existing_release",rollback)
     api.race=True
     with pytest.raises(ValueError,match="Conflict"):
@@ -203,3 +204,30 @@ def test_idempotent_release_and_pointer_cas(v2_release,tmp_path,monkeypatch):
                     tag=release_tag(old["build_id"]),reason="Restore verified data",work=tmp_path)
     decision=json.loads(api.raw)
     assert decision["promotion_kind"]=="rollback" and decision["promotion_sequence"]==2 and decision["previous_pointer_sha"]==sha
+
+
+def test_bridge_carries_surviving_site_and_direct_targets_across_universe_changes(tmp_path):
+    code, retired, added, target = "W001", "W002", "W003", "7A4"
+    stamp = "2026-11-01T08:00:00Z"
+    response = {
+        "code": code, "name": "Example Welsh site", "status": "Active", "record_class": "RC2",
+        "updated": None, "dates": [], "roles": [], "premises": {},
+        "relationships": [{"code": "RE6", "instance": "A", "status": "Active", "target": target,
+                           "target_role": "RO142", "role_instance": None, "dates": []}],
+    }
+    prior = {
+        code: dict(bridge.blank(), lookup_outcome="success_nonempty", last_attempt_at=stamp,
+                   facts=response, last_success_at=stamp, response_sha256=bridge.checksum(response)),
+        target: dict(bridge.blank(), lookup_outcome="failed", last_attempt_at=stamp, failure_reason="HTTPError"),
+    }
+    path = tmp_path/"ord.json"
+    bridge.write_artifact(path, [code, retired], prior, branch="main")
+    carried = bridge.load(path, [code, added], branch="main")
+    assert carried == {**prior, added:bridge.blank()}
+    ledger = bridge.ledger([code, added], carried, date(2026,11,29))
+    assert ledger["totals"] == {"failed":1, "not_attempted":1, "success_nonempty":1}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["manifest"]["eligible_codes"] = [code, added]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="eligible lookup universe"):
+        bridge.load(path, [code, added], branch="main")

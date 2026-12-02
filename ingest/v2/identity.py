@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 
 
@@ -41,25 +41,35 @@ def postcode(value):
     return compact if POSTCODE.fullmatch(compact) else None
 
 
+# Companies House directory products list, Annex 2 of the registrar's fees determination.
+COMPANY_PREFIXES = frozenset("AC CE CS ES FC GE GN GS IC IP LP NA NC NF NI NL NO NP NR NV NZ OC R0 RC RS SA SC SE SF SG SI SL SO SP SR SZ ZC".split())
+
+
 def identifier(system, value):
     clean = value.strip().upper()
     if system == "uk_companies_house":
         if re.fullmatch("[0-9]{1,8}", clean) and int(clean):
             return clean.zfill(8)
-        return clean if re.fullmatch("[A-Z]{2}[0-9]{6}", clean) and int(clean[2:]) else None
+        return clean if clean[:2] in COMPANY_PREFIXES and re.fullmatch("[0-9]{6}", clean[2:]) and int(clean[2:]) else None
     return clean or None
 
 
 def calendar(value):
     if not value:
         return None
+    value = value.strip()
     try:
-        return date.fromisoformat(value[:10])
+        return date.fromisoformat(value)
     except ValueError:
-        import datetime
-        for fmt in ("%d/%m/%Y", "%d-%b-%Y"):
-            try:
-                return datetime.datetime.strptime(value, fmt).date()
-            except ValueError:
-                continue
-        return None
+        pass
+    if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]", value):
+        try:
+            return datetime.fromisoformat(value).date()
+        except ValueError:
+            return None
+    for fmt in ("%d/%m/%Y", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None

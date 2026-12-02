@@ -48,14 +48,13 @@ on:
         description: Public rollback reason
         type: string
 
-concurrency:
-  group: reference-v2-channel-promotion
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
   promote:
+    concurrency:
+      group: reference-v2-channel-promotion
+      cancel-in-progress: false
     if: >-
       (inputs.kind == 'preview' || inputs.kind == 'candidate') ||
       (vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' &&

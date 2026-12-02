@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 from ingest.channel import build_id
 from ingest.download import sha256_file
 from .changes import compare
-from .identity import checksum
-from .package import export, verify, ZIP
+from .identity import calendar, checksum
+from .package import export, verify
 from .projection import project
 from .resolution import resolve
 from .schema import RECIPES, fingerprint
@@ -33,7 +33,7 @@ def code_digest():
 
 
 def metadata(work,build,now,enable_address,scope,ledger,checked=False):
-    from .intake import CACHE_DAYS, REQUIRED, registry_shape
+    from .intake import freshness_policy, REQUIRED, registry_shape
 
     coverage=json.loads((work/"coverage.json").read_text())
     rules=dict(grouping="location-grouping-1",preference="site-preference-1",organisation="org-conformance-1",
@@ -52,8 +52,7 @@ def metadata(work,build,now,enable_address,scope,ledger,checked=False):
                 optional_coverage_state="omitted" if any(r["state"]=="omitted" for r in coverage) else "included",
                 enrichment_state="complete" if ledger["requests"] and all(
                     r["freshness_state"] in ("fresh","cached_usable") for r in ledger["requests"]) else "degraded",
-                freshness_policy={**{p:{"maximum_success_age_days":age} for p,age in CACHE_DAYS.items()},
-                  "ord/organisation":{"maximum_success_age_days":28},"maintained/ni_hsc_hospitals":"maintained snapshot"})
+                freshness_policy=freshness_policy())
 
 
 def preflight(manifest, ledger, previous, today, force):
@@ -102,7 +101,7 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
             export(db,work,work/"release",m,diff)
         finally:
             db.close()
-        verify(work/"release"/ZIP,work/"release")
+        verify(work/"release")
         (work/"release").rename(out)
     return build
 
@@ -117,6 +116,10 @@ def next_transition(db,ledger,today):
             d=db.execute(f"select min({k}) from {table} where {k}>?",[today]).fetchall()[0][0]
             if d:
                 values.append(d)
+    for raw, in db.execute("""select value_text from source_attribute
+            where attribute_key in ('native_date_intervals','native_relationship_intervals')""").fetchall():
+        for _, start, end in json.loads(raw):
+            values.extend(d for value in (start, end) if (d := calendar(value)))
     return min((d.isoformat() for d in values if d>today), default=None)
 
 

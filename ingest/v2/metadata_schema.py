@@ -45,6 +45,8 @@ ACQUISITION = object_schema({
          "then":{"properties":{"source_edition_id":{"type":"null"}}}},
         {"if":{"properties":{"lookup_outcome":{"const":"failed"}}},
          "then":{"properties":{"last_attempt_at":TEXT,"failure_reason":TEXT}}},
+        {"if":{"properties":{"lookup_outcome":{"const":"not_attempted"}}},
+         "then":{"properties":{k:{"type":"null"} for k in ("last_attempt_at","last_success_at","failure_reason")}}},
         {"if":{"properties":{"last_success_at":{"type":"null"}}},
          "then":{"properties":{"cache_age_days":{"type":"null"},"freshness_state":{"const":"unknown"},
                                "response_sha256":{"type":"null"},"source_edition_id":{"type":"null"},
@@ -103,7 +105,8 @@ def verify_json(acquisition,diff,manifest):
             age = (instant(manifest["built_at"]).date()-success.date()).days
             state = ("stale" if age>AGE_DAYS else "fresh" if age==0 and row["lookup_outcome"].startswith("success")
                      else "cached_usable")
-            if attempt is None or success>attempt or age!=row["cache_age_days"] or state!=row["freshness_state"]:
+            if (attempt is None or success>attempt or age!=row["cache_age_days"] or state!=row["freshness_state"]
+                    or (row["lookup_outcome"].startswith("success") and success != attempt)):
                 raise ValueError("Lookup age and freshness disagree with the successful check")
             if row["cache_used"] != (row["source_edition_id"] is not None and state!="fresh"):
                 raise ValueError("Lookup cache use disagrees with the included projection")

@@ -214,6 +214,28 @@
           {
             "if": {
               "properties": {
+                "lookup_outcome": {
+                  "const": "not_attempted"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "last_attempt_at": {
+                  "type": "null"
+                },
+                "last_success_at": {
+                  "type": "null"
+                },
+                "failure_reason": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
                 "last_success_at": {
                   "type": "null"
                 }

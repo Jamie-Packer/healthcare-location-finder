@@ -38,7 +38,10 @@ def test_current_discovery_and_zero_group_organisation(build):
     assert witness.source_record_id.notna().all()
     assert catalogue.results(build, {"organisation": ["org:absent"]})[0] == 0
     with catalogue.query(build, "search_entity") as db:
-        assert db.execute("select count(*) from search_entity where entity_type='organisation' and location_group_count=0").fetchall()[0][0]
+        zero = db.execute("""select entity_id,display_name from search_entity
+            where entity_type='organisation' and location_group_count=0 order by entity_id limit 1""").fetchone()
+    assert zero[0] in {choice[0] for choice in catalogue.find(build, zero[1], {})}
+    assert zero[0] not in {choice[0] for choice in catalogue.find(build, zero[1], {"category":["hospital"]})}
 
 
 def test_country_and_service_facets_and_member_address_agreement():
@@ -72,6 +75,8 @@ def test_download_preserves_binding_order_and_keyword_witnesses(build):
                (summary[0]["reference_build_id"],summary[0]["location_group_id"]) for r in facts)
     assert any(r["value_text"] == "Ward Brand" and r["detail_kind"] == "filter_witness" for r in facts)
     assert "WARD BRAND" in summary[0]["match_string"]
+    assert "cqc_location:1-107" in summary[0]["match_string"] and "ods:RX9" in summary[0]["match_string"]
+    assert "uk_companies_house:" not in summary[0]["match_string"]
     assert json.loads(files["selection.json"])["filters"] == {"text":["WARD BRAND"]}
     with io.BytesIO(files["locations.xlsx"]) as stream:
         book = openpyxl.load_workbook(stream, read_only=True)
@@ -136,10 +141,12 @@ class MemoryChannel:
         raw = json.dumps(manifest).encode()
         tag = release_tag(stamp)
         pointer = dict(channel="reference-v2",schema_version=manifest["schema_version"],contract_sha256=manifest["contract_sha256"],
-                       build_id=stamp,manifest_asset="manifest.json",manifest_sha256=digest(raw),bundle_asset="location-reference-bundle.zip",
-                       bundle_sha256="a"*64,immutable_release_tag=tag,promoted_at="2026-12-02T12:00:00Z",promotion_sequence=sequence,
+                       build_id=stamp,manifest_asset="manifest.json",manifest_sha256=digest(raw),
+                       immutable_release_tag=tag,promoted_at="2026-12-02T12:00:00Z",promotion_sequence=sequence,
                        previous_build_id=None if sequence==1 else "20261201T120000Z-123456789abc-r2-a1",
                        previous_pointer_sha=None if sequence==1 else "b"*40,promotion_kind=kind)
+        if kind == "rollback":
+            pointer["rollback_reason"] = "Restore a verified build"
         self.responses[pointer_url(REPO)] = json.dumps(pointer).encode()
         self.responses[asset_url(REPO,tag,"manifest.json")] = raw
         for name in ("search_entity","organisation","member_filter","location_group_export","source_relationship"):
@@ -167,6 +174,8 @@ def test_verified_cache_cold_warm_and_sequence(build, tmp_path):
     remote.responses[asset] = b"bad parquet"
     warmed = update(cache,REPO,remote)
     assert warmed.manifest["build_id"] == first and warmed.stale
+    rejected = json.loads(remote.responses[marker])
+    assert not (cache/rejected["manifest_sha256"][:24]/"manifest.json").exists()
     remote.responses[asset] = original
     assert update(cache,REPO,remote).manifest["build_id"] == later
     raw_later = remote.responses[marker]
@@ -196,3 +205,34 @@ def test_invalid_explicit_bundle_does_not_use_samples(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCATIONS_MART_DIR",str(tmp_path))
     with pytest.raises(ReleaseUnavailable):
         ensure_data()
+
+
+def test_historical_postcode_search_ignores_spacing(build):
+    compact = catalogue.historical(build, "TN240LZ")
+    spaced = catalogue.historical(build, "TN24 0LZ")
+    assert not compact.empty
+    assert set(compact.reference_term_id) == set(spaced.reference_term_id)
+
+
+def test_same_name_picker_can_remove_the_selected_entry(monkeypatch):
+    import app.search as search
+
+    choices = [("org:a", "organisation", "Example Provider", "A", None, 1, "same", False)]
+    matches = [("org:a", "Example Provider", "A", 1), ("org:b", "Example Provider", "B", 2)]
+    monkeypatch.setattr(search, "find", lambda *args: choices)
+    monkeypatch.setattr(search.reader, "same_name", lambda *args: matches)
+    run = AppTest.from_string("""
+from types import SimpleNamespace
+import streamlit as st
+from app.search import discovery
+filters = {}
+discovery(SimpleNamespace(manifest_sha256='0'*64), filters)
+st.json(filters)
+""").run()
+    run.text_input[0].set_value("Example Provider").run()
+    run.multiselect[0].set_value(["org:a"]).run()
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:a"]}
+    run.checkbox[0].uncheck().run()
+    assert not run.exception and json.loads(run.json[0].value) == {}
+    run.checkbox[1].check().run()
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:b"]}

@@ -73,8 +73,13 @@ CHECKS = {
         or l.evidence_observation_id<>m.selected_observation_id or o.source_record_id<>m.source_record_id
         or r.subject_record_id<>m.source_record_id or (association_type='organisation_assertion' and not exists(
         select 1 from organisation_record x where x.source_record_id=r.target_record_id and l.entity_id='org:'||x.organisation_id))""",
+    "location mapping basis": """select 1 from location_record l join location_group g using(location_group_id)
+        where (g.group_kind='source_linked_unit' and l.mapping_basis not in
+               ('source_cross_reference','legacy_validated_cross_reference'))
+        or (l.mapping_basis='source_singleton' and g.group_kind<>'source_singleton')""",
     "decision direction": """select 1 from resolution_decision where right_record_id<=left_record_id or
-        (decision_kind='location_group_assignment')<>(location_group_id is not null and right_record_id is null)""",
+        (decision_kind='location_group_assignment')<>(location_group_id is not null)
+        or (decision_kind='location_group_assignment')<>(right_record_id is null)""",
     "assignment pair evidence": """select 1 from resolution_decision d join location_record l
         on l.source_record_id=d.left_record_id and l.location_group_id=d.location_group_id
         where d.decision_kind='location_group_assignment' and
@@ -150,12 +155,14 @@ def validate(db):
             order by source_record_id))::varchar) expected from {table} group by 1) s using({entity})
             where g.member_set_fingerprint<>s.expected""")
     reject(db,"location group key", """select 1 from location_group g left join
-        (select location_group_id,min(unit_anchor_record_id) anchor from location_record group by 1) u using(location_group_id)
+        (select location_group_id,min(unit_anchor_record_id) anchor,count(distinct unit_anchor_record_id) unit_count
+         from location_record group by 1) u using(location_group_id)
         where case grouping_key_scheme when 'location-name-postcode-1' then
              (grouping_name_normalised is null or grouping_postcode_compact is null or fallback_reason is not null
               or grouping_source_name_id is null or grouping_source_address_id is null
               or location_group_id<>k('lg1','location-name-postcode-1',grouping_name_normalised,grouping_postcode_compact))
-        else (grouping_name_normalised is not null or grouping_postcode_compact is not null or fallback_reason is null
+        else (u.unit_count is distinct from 1 or grouping_name_normalised is not null
+              or grouping_postcode_compact is not null or fallback_reason is null
               or grouping_source_name_id is not null or grouping_source_address_id is not null
               or location_group_id<>k('lg1','location-source-fallback-1',u.anchor)) end""")
     for t,claim,scope in (("entity_alias","source_name","alias_scope"),("entity_identifier","source_identifier","identifier_scope")):

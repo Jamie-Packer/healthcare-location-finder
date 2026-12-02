@@ -24,7 +24,7 @@ Use Python 3.12 and install the build dependencies to prepare a verified catalog
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-build.txt
 .\.venv\Scripts\python -m ingest.build --fixtures --out data/build/example-v2
-.\.venv\Scripts\python -m ingest.bundle verify data/build/example-v2/location-reference-bundle.zip --parquet data/build/example-v2
+.\.venv\Scripts\python -m ingest.bundle verify data/build/example-v2
 $env:LOCATIONS_MART_DIR = (Resolve-Path data/build/example-v2).Path
 .\.venv\Scripts\python -m streamlit run app/streamlit_app.py
 ```
@@ -35,7 +35,7 @@ Other entry points:
 
 - `python -m ingest.build --raw <source-directory> --out <new-directory>` prepares a local preview from pinned files.
 - `python -m ingest.refresh --out <new-directory>` acquires public products, applies coverage checks and prepares a verified package.
-- `python -m ingest.bundle verify <bundle.zip> --parquet <release-directory>` verifies wire files, projections and their evidence.
+- `python -m ingest.bundle verify <release-directory>` verifies wire files, projections and their evidence.
 - `python -m pytest` runs the regression suite.
 
 See the [reference bundle guide](docs/reference_bundle.md) for the contract, source projection and release procedure. The [dictionary](docs/data_dictionary.md) lists columns and constraints.

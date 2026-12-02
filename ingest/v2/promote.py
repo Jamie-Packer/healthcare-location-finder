@@ -10,7 +10,7 @@ import tempfile
 from ingest.channel import release_tag
 from ingest.download import sha256_file
 from .github import GitHub
-from .package import ZIP, asset, verify
+from .package import asset, validate_manifest, verify
 from .release_io import bound_manifest, parse_pointer, repository
 
 ASSET_LIMIT = 2_147_483_648
@@ -32,7 +32,7 @@ def check_build(manifest, kind):
 
 
 def release_inventory(root, manifest):
-    files = {name: root / name for name in (*manifest["assets"], "manifest.json", ZIP, ZIP+".sha256")}
+    files = {name: root / name for name in (*manifest["assets"], *manifest["metadata"], "manifest.json")}
     records = {name: asset(path) for name, path in files.items()}
     if any(info["bytes"] >= ASSET_LIMIT for info in records.values()):
         raise ValueError("An asset exceeds the release size limit")
@@ -59,10 +59,10 @@ def check_remote(api, items, expected, scratch, partial=False):
 def stage_release(api, root, expected_manifest, kind, scratch):
     if expected_manifest != sha256_file(root/"manifest.json"):
         raise ValueError("Artifact manifest differs from the reviewed digest")
-    manifest = verify(root/ZIP, root)
+    manifest = verify(root)
     tag = check_build(manifest, kind)
     files, records = release_inventory(root, manifest)
-    body = f"Reference build {manifest['build_id']}\n\nManifest SHA-256 {records['manifest.json']['sha256']}\nBundle SHA-256 {records[ZIP]['sha256']}."
+    body = f"Reference build {manifest['build_id']}\n\nManifest SHA-256 {records['manifest.json']['sha256']}"
     release = api.release(tag)
     prerelease = kind != "stable"
     if release is None:
@@ -78,7 +78,7 @@ def stage_release(api, root, expected_manifest, kind, scratch):
         release = api.publish(release)
     if release["draft"] or release["prerelease"] != prerelease:
         raise ValueError("The completed release has unexpected visibility")
-    return manifest, records["manifest.json"]["sha256"], records[ZIP]["sha256"]
+    return manifest, records["manifest.json"]["sha256"]
 
 
 def existing_release(api, tag, expected_manifest, scratch):
@@ -88,26 +88,19 @@ def existing_release(api, tag, expected_manifest, scratch):
     if not release or release["draft"] or release["prerelease"]:
         raise ValueError("Rollback requires an available normal release")
     items = api.assets(release)
-    for name in ("manifest.json", ZIP, ZIP+".sha256"):
-        api.release_asset(items[name], scratch/name)
-    manifest_sha = sha256_file(scratch/"manifest.json")
-    if manifest_sha != expected_manifest:
+    path = scratch/"manifest.json"
+    api.release_asset(items[path.name], path)
+    reviewed = asset(path)
+    if reviewed["sha256"] != expected_manifest:
         raise ValueError("Rollback manifest differs from the reviewed digest")
-    manifest = verify(scratch/ZIP)
-    if (json.loads((scratch/"manifest.json").read_bytes()) != manifest or
-            check_build(manifest,"stable") != tag):
-        raise ValueError("Rollback bundle has a different manifest or release identity")
-    import zipfile
-    with zipfile.ZipFile(scratch/ZIP) as archive:
-        if archive.read("manifest.json") != (scratch/"manifest.json").read_bytes():
-            raise ValueError("Rollback manifest bytes differ within bundle")
-    bundle_sha = sha256_file(scratch/ZIP)
-    if (scratch/(ZIP+".sha256")).read_text().split()[0] != bundle_sha:
-        raise ValueError("Rollback bundle does not agree with its checksum")
-    records = {**manifest["assets"], **{n:asset(scratch/n) for n in ("manifest.json", ZIP, ZIP+".sha256")}}
+    manifest = json.loads(path.read_bytes())
+    validate_manifest(manifest)
+    if check_build(manifest, "stable") != tag:
+        raise ValueError("Rollback manifest has a different release identity")
+    records = {**manifest["assets"], **manifest["metadata"], path.name: reviewed}
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         check_remote(api, items, records, Path(temp))
-    return manifest, manifest_sha, bundle_sha
+    return manifest, reviewed["sha256"]
 
 
 def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=None, reason="", work=None):
@@ -137,19 +130,19 @@ def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=
     with tempfile.TemporaryDirectory(prefix="promote-", dir=work) as tmp:
         scratch = Path(tmp)
         if kind == "rollback":
-            m, manifest_sha, bundle_sha = existing_release(api, tag, expected_manifest, scratch)
+            m, manifest_sha = existing_release(api, tag, expected_manifest, scratch)
         else:
-            m, manifest_sha, bundle_sha = stage_release(api, root, expected_manifest,
+            m, manifest_sha = stage_release(api, root, expected_manifest,
                                                        "stable" if changes_channel else kind, scratch)
         if not changes_channel:
             return release_tag(m["build_id"],kind)
         if current and current["build_id"] == m["build_id"]:
-            if (manifest_sha, bundle_sha) != (current["manifest_sha256"],current["bundle_sha256"]):
+            if manifest_sha != current["manifest_sha256"]:
                 raise ValueError("Current build identifier already binds different bytes")
             return current["immutable_release_tag"]
         pointer = dict(channel="reference-v2", schema_version=m["schema_version"],
                        contract_sha256=m["contract_sha256"], build_id=m["build_id"],
-                       immutable_release_tag=release_tag(m["build_id"]), bundle_asset=ZIP, bundle_sha256=bundle_sha,
+                       immutable_release_tag=release_tag(m["build_id"]),
                        manifest_asset="manifest.json", manifest_sha256=manifest_sha,
                        promoted_at=datetime.now(timezone.utc).isoformat(),
                        promotion_sequence=(current["promotion_sequence"]+1) if current else 1,

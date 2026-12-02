@@ -14,50 +14,69 @@ def project(db, evaluation, ledger, sources=()):
         db.executemany("insert into bridge_age values (?,?)",ages)
     db.execute("create table product_freshness(product varchar, freshness varchar)")
     if sources:
-        db.executemany("insert into product_freshness values (?,?)",
-                       [(s["product"],"cached_usable" if s["state"]=="cached" else
-                         "fresh" if s.get("checked_at") else "unknown") for s in sources])
+        db.executemany("insert into product_freshness values (?,?)", [
+            (s["product"], "maintained_snapshot" if s["product"].startswith("maintained/") else
+             "cached_usable" if s["state"] == "cached" else "fresh" if s.get("checked_at") else "unknown")
+            for s in sources
+        ])
+    db.execute("""insert into product_freshness
+        select 'maintained/ni_hsc_hospitals','maintained_snapshot'
+        where not exists(select 1 from product_freshness where product='maintained/ni_hsc_hospitals')""")
+    db.execute("""create view member_freshness as select l.source_record_id, l.location_group_id,
+        coalesce(f.freshness,'unknown') as freshness
+        from location_record l join selected s on s.rid=l.source_record_id
+        left join product_freshness f using(product)""")
+    db.execute("""create view postcode_freshness as select coalesce(
+        (select freshness from product_freshness where product='ons/postcodes'),'unknown') as freshness""")
     db.execute("""create table routes(eid varchar,etype varchar,label varchar,code varchar,issuer varchar,
         gid varchar,typ varchar,relation varchar,rid varchar,assertion varchar,address varchar,edition varchar,
         observation varchar,witness varchar,extent varchar,rule varchar,state varchar,basis varchar,
         freshness varchar,geo varchar)""")
     db.execute("""insert into routes by name select 'location:'||location_group_id eid,'location_group' etype,
-        display_name label,location_group_id gid,'self' typ,'self' relation,'self' extent,
-        k('ev1','self',location_group_id) witness,'self-1' as rule,'current' state,'self' basis,'fresh' freshness
-        from location_group""")
+        display_name as label,location_group_id gid,'self' typ,'self' relation,'self' extent,
+        k('ev1','self',location_group_id) witness,'self-1' as rule,'current' state,'self' basis,
+        case when bool_or(f.freshness='unknown') then 'unknown'
+             when bool_or(f.freshness='cached_usable') then 'cached_usable'
+             when bool_or(f.freshness='maintained_snapshot') then 'maintained_snapshot'
+             else 'fresh' end freshness
+        from location_group join member_freshness f using(location_group_id)
+        group by location_group_id, display_name""")
     linked_assertions(db,evaluation)
     db.execute("""insert into routes by name select 'org:'||m.organisation_id eid,'organisation' etype,
-        o.organisation_name label,r.gid,'organisation_assertion' typ,r.interpretation_kind relation,
-        r.subject_record_id rid,r.assertion_id assertion,k('ev1','assertion',r.assertion_id) witness,
+        o.organisation_name as label,r.gid,'organisation_assertion' typ,r.interpretation_kind relation,
+        r.subject_record_id rid,r.assertion_id as assertion,k('ev1','assertion',r.assertion_id) witness,
         'source_record' extent,'relationship-current-1' as rule,r.evaluated_state state,
         r.basis,r.freshness from linked_assertions r join organisation_record m on m.source_record_id=r.target_record_id
         join organisation o using(organisation_id) where r.interpretation_kind<>'geography_of_source_record'""")
-    db.execute("""create table board_names as select distinct health_board_code code,health_board_name label,
-                    norm(regexp_replace(health_board_name,'^NHS +','','i')) bare from geo_council_board""")
+    db.execute("""create table board_names as select distinct health_board_code code,health_board_name as label,
+                    regexp_replace(norm(health_board_name),'^NHS +','') bare from geo_council_board""")
     db.execute("""insert into routes by name select 'area:scotland_health_board:'||coalesce(b.code,t.canonical_identifier) eid,
-        'health_board' etype,coalesce(b.label,t.native_identifier) label,coalesce(b.code,t.canonical_identifier) code,
+        'health_board' etype,coalesce(b.label,t.native_identifier) as label,coalesce(b.code,t.canonical_identifier) code,
         'scotland_health_board' issuer,r.gid,'geography' typ,'geography_of_source_record' relation,r.subject_record_id rid,
-        r.assertion_id assertion,k('ev1','source_area',r.assertion_id) witness,'geography' extent,'source-area-1' as rule,
+        r.assertion_id as assertion,k('ev1','source_area',r.assertion_id) witness,'geography' extent,'source-area-1' as rule,
         r.evaluated_state state,case when r.evaluated_state='current' then 'source_geography' else r.basis end basis,
         r.freshness,'source_area' geo from linked_assertions r join source_record t on t.source_record_id=r.target_record_id
         left join board_names b on (t.record_namespace='area_scotland_health_board_code' and t.canonical_identifier=b.code)
-        or (t.record_namespace='area_scotland_health_board_name' and norm(t.native_identifier)=b.bare)
+        or (t.record_namespace='area_scotland_health_board_name' and regexp_replace(norm(t.native_identifier),'^NHS +','')=b.bare)
         where r.interpretation_kind='geography_of_source_record' and t.record_namespace like 'area_scotland_%'""")
     db.execute("""insert into routes by name select 'area:ods_geography:'||t.canonical_identifier eid,
         case r.target_role_code when 'RO142' then 'health_board' else 'region' end etype,
-        'ODS geography '||t.native_identifier label,t.native_identifier code,'ods_geography' issuer,
+        'ODS geography '||t.native_identifier as label,t.native_identifier code,'ods_geography' issuer,
         r.gid,'geography' typ,'geography_of_source_record' relation,r.subject_record_id rid,
-        r.assertion_id assertion,k('ev1','source_area',r.assertion_id) witness,'geography' extent,'ods-source-area-1' as rule,
+        r.assertion_id as assertion,k('ev1','source_area',r.assertion_id) witness,'geography' extent,'ods-source-area-1' as rule,
         r.evaluated_state state,case when r.evaluated_state='current' then 'source_geography' else r.basis end basis,
         r.freshness,'source_area' geo from linked_assertions r join source_record t on t.source_record_id=r.target_record_id
         where t.record_namespace='area_ods' and r.target_role_code in ('RO128','RO142','RO185','RO209')""")
-    db.execute("""create table addresses as select a.*,l.source_record_id rid,l.location_group_id gid from
+    db.execute("""create table addresses as select a.*,l.source_record_id rid,l.location_group_id gid,f.freshness from
         source_address a join location_record l on l.selected_observation_id=a.source_observation_id
+        join member_freshness f on f.source_record_id=l.source_record_id
         where a.address_role in ('service_location','service_base','other_service_location')""")
     db.execute("""insert into routes by name select 'postcode:'||postcode_compact eid,'postcode' etype,
-        postcode_compact label,postcode_compact code,'uk_postcode' issuer,gid,'postcode' typ,'geography_of_source_record' relation,
+        postcode_compact as label,postcode_compact code,'uk_postcode' issuer,gid,'postcode' typ,'geography_of_source_record' relation,
         rid,source_address_id address,k('ev1','postcode',source_address_id) witness,'geography' extent,
-        'postcode-shape-1' as rule,'current' state,'source_geography' basis,'fresh' freshness from addresses
+        'postcode-shape-1' as rule,'current' state,
+        case when freshness='maintained_snapshot' then 'maintained_snapshot' else 'active_register_scope' end basis,
+        freshness from addresses
         where postcode_compact is not null""")
     for field,lookup,typ in (("country_code","CTRY","country"),("region_code","RGN","region"),
                              ("county_code","CTY","county"),("local_authority_code","LAD","local_authority"),
@@ -65,20 +84,20 @@ def project(db, evaluation, ledger, sources=()):
         restriction = {"CTY":"and p.country_code='E92000001' and n.code not like 'E13%'",
                        "RGN":"and p.country_code='E92000001'","ICB":"and p.country_code='E92000001'",
                        "SICBL":"and p.country_code='W92000004' and n.code like 'W%'"}.get(lookup,"")
-        db.execute(f"""insert into routes by name select 'area:ons:'||n.code eid,'{typ}' etype,n.name label,
+        db.execute(f"""insert into routes by name select 'area:ons:'||n.code eid,'{typ}' etype,n.name as label,
             n.code,'ons' issuer,a.gid,'geography' typ,'geography_of_source_record' relation,a.rid,
             a.source_address_id address,a.postcode_lookup_source_edition_id edition,
             k('ev1','postcode_lookup',a.source_address_id,a.postcode_lookup_source_edition_id) witness,
             'geography' extent,'nspl-1' as rule,case a.postcode_lookup_outcome when 'current' then 'current'
-            else 'historical' end state,'postcode_lookup' basis,'fresh' freshness,'postcode_lookup' geo
+            else 'historical' end state,'postcode_lookup' basis,f.freshness,'postcode_lookup' geo
             from addresses a join geo_postcodes p using(postcode_compact) join geo_{lookup} n on p.{field}=n.code
-            where n.code not like '%99999999' and n.name not ilike '(pseudo)%' {restriction}""")
+            cross join postcode_freshness f where n.code not like '%99999999' and n.name not ilike '(pseudo)%' {restriction}""")
     from .products import SEEDS
     db.execute(f"""create view geo_ni_trust as select distinct lcg_code,trust_code,trust_name from
                read_csv({literal(SEEDS/'ni_lcg_trust.csv')},all_varchar=true)""")
     db.execute("""insert into routes by name select 'area:ni_hsc_area:'||n.trust_code eid,'hsc_trust_area' etype,
-        n.trust_name label,n.trust_code code,'ni_hsc_area' issuer,r.gid,'geography' typ,
-        'geography_of_source_record' relation,r.subject_record_id rid,r.assertion_id assertion,
+        n.trust_name as label,n.trust_code code,'ni_hsc_area' issuer,r.gid,'geography' typ,
+        'geography_of_source_record' relation,r.subject_record_id rid,r.assertion_id as assertion,
         k('ev1','source_area',r.assertion_id) witness,'geography' extent,'ni-source-area-1' as rule,r.evaluated_state state,
         case when r.evaluated_state='current' then 'source_geography' else r.basis end basis,
         r.freshness,'source_area' geo from linked_assertions r
@@ -87,24 +106,26 @@ def project(db, evaluation, ledger, sources=()):
     for typ,scheme,lookup,join,code,label,country in (
         ("health_board","scotland_health_board","geo_council_board","n.council_code=p.local_authority_code","health_board_code","health_board_name","S92000003"),
         ("hsc_trust_area","ni_hsc_area","geo_ni_trust","n.lcg_code=p.sicbl_code","trust_code","trust_name","N92000002")):
-        db.execute(f"""insert into routes by name select 'area:{scheme}:'||n.{code} eid,'{typ}' etype,n.{label} label,
+        db.execute(f"""insert into routes by name select 'area:{scheme}:'||n.{code} eid,'{typ}' etype,n.{label} as label,
             n.{code} code,'{scheme}' issuer,a.gid,'geography' typ,'geography_of_source_record' relation,a.rid,
             a.source_address_id address,a.postcode_lookup_source_edition_id edition,
             k('ev1','postcode_lookup',a.source_address_id,a.postcode_lookup_source_edition_id) witness,
             'geography' extent,'nspl-1' as rule,case a.postcode_lookup_outcome when 'current' then 'current'
-            else 'historical' end state,'postcode_lookup' basis,'fresh' freshness,'postcode_lookup' geo from addresses a
-            join geo_postcodes p using(postcode_compact) join {lookup} n on {join} where p.country_code='{country}'""")
-    db.execute("""insert into routes by name select 'area:ons:'||c.code eid,'country' etype,c.name label,c.code,'ons' issuer,
+            else 'historical' end state,'postcode_lookup' basis,f.freshness,'postcode_lookup' geo from addresses a
+            join geo_postcodes p using(postcode_compact) join {lookup} n on {join}
+            cross join postcode_freshness f where p.country_code='{country}'""")
+    db.execute("""insert into routes by name select 'area:ons:'||c.code eid,'country' etype,c.name as label,c.code,'ons' issuer,
           a.gid,'geography' typ,'geography_of_source_record' relation,a.rid,a.source_address_id address,
           k('ev1','source_country',a.source_address_id) witness,'geography' extent,'source-country-1' as rule,
-          'current' state,'source_country' basis,'fresh' freshness,'source_country' geo
+          'current' state,'source_country' basis,a.freshness,'source_country' geo
           from addresses a join geo_CTRY c on upper(trim(a.country_name))=upper(c.name)""")
-    db.execute("""insert into routes by name select 'area:ons:'||c.code eid,'country' etype,c.name label,c.code,'ons' issuer,
+    db.execute("""insert into routes by name select 'area:ons:'||c.code eid,'country' etype,c.name as label,c.code,'ons' issuer,
         l.location_group_id gid,'geography' typ,'geography_of_source_record' relation,l.source_record_id rid,
         l.selected_observation_id observation,k('ev1','product_country',l.selected_observation_id) witness,
-        'geography' extent,'product-country-1' as rule,'current' state,'product_country' basis,'fresh' freshness,
+        'geography' extent,'product-country-1' as rule,'current' state,'product_country' basis,f.freshness,
         'product_country' geo from location_record l join selected s on l.source_record_id=s.rid
         join product_country pc using(product) join geo_CTRY c on c.name=pc.country
+        join member_freshness f on f.source_record_id=l.source_record_id
         where not s.observation_conflict and
         not exists(select 1 from routes x where x.rid=s.rid and etype='country' and state='current')""")
     db.execute(f"""insert into entity_location select distinct k('el2',eid,gid,typ,relation,rid,witness,rule),
@@ -125,7 +146,7 @@ def project(db, evaluation, ledger, sources=()):
     db.execute("""insert into search_entity by name select 'location:'||location_group_id entity_id,'location_group' entity_type,
         display_name, location_group_id,display_name search_text,1 location_group_count from location_group""")
     db.execute("""create table owners as select 'location:'||location_group_id eid,l.source_record_id rid,
-        selected_observation_id oid,'member_record' scope from location_record l union all
+        selected_observation_id oid,'member_record' as scope from location_record l union all
         select 'org:'||organisation_id,r.source_record_id,o.source_observation_id,'entity' from organisation_record r
         join source_observation o using(source_record_id) join search_entity e using(organisation_id)
         where o.record_kind='organisation' and o.record_state='active'""")

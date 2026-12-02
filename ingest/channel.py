@@ -40,13 +40,19 @@ def read_pointer(raw, contract, previous=None):
     sequence = pointer["promotion_sequence"]
     if type(sequence) is not int or sequence < 1:
         raise ValueError("Invalid channel sequence")
-    for field in ("bundle_sha256", "manifest_sha256"):
-        if not re.fullmatch(SHA256, pointer[field]):
-            raise ValueError(f"Invalid {field}")
+    if not re.fullmatch(SHA256, pointer["manifest_sha256"]):
+        raise ValueError("Invalid manifest SHA-256")
     expected = dict(channel=CHANNEL, schema_version="2.0.0", contract_sha256=contract,
                     immutable_release_tag=release_tag(pointer["build_id"]),
-                    bundle_asset="location-reference-bundle.zip", manifest_asset="manifest.json")
-    if any(pointer.get(key) != value for key, value in expected.items()):
+                    manifest_asset="manifest.json")
+    required = {"build_id", "manifest_sha256", "promoted_at", "promotion_sequence", "previous_build_id",
+                "previous_pointer_sha", "promotion_kind"}
+    if pointer.get("promotion_kind") == "rollback":
+        required.add("rollback_reason")
+        reason = pointer.get("rollback_reason")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 300 or "\n" in reason or "\r" in reason:
+            raise ValueError("Invalid rollback reason")
+    if set(pointer) != set(expected) | required or any(pointer.get(key) != value for key, value in expected.items()):
         raise ValueError("Incompatible release pointer")
     if pointer["promotion_kind"] not in ("forward", "rollback"):
         raise ValueError("Invalid promotion kind")

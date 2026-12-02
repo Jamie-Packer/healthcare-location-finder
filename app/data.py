@@ -96,7 +96,8 @@ def update(cache, repo, session):
             singleton integer primary key check(singleton=1), pointer blob not null)""")
         try:
             with TemporaryDirectory(prefix=".channel-", dir=cache) as tmp:
-                scratch = Path(tmp) / "channel.json"
+                staging = Path(tmp)
+                scratch = staging / "channel.json"
                 download(session, pointer_url(repo), scratch, max_bytes=16_384)
                 raw = scratch.read_bytes()
                 _, high_water = cached_binding(db)
@@ -106,12 +107,15 @@ def update(cache, repo, session):
                 root = cache / pointer["manifest_sha256"][:24]
                 root.mkdir(exist_ok=True)
                 manifest_path = root / "manifest.json"
+                pending = []
                 try:
                     m = bound_manifest(manifest_path.read_bytes(), pointer)
                 except READ_ERRORS:
                     download(session, asset_url(repo, pointer["immutable_release_tag"], "manifest.json"),
-                             manifest_path, max_bytes=2_000_000)
-                    m = bound_manifest(manifest_path.read_bytes(), pointer)
+                             staging / manifest_path.name, max_bytes=2_000_000)
+                    staged = staging / manifest_path.name
+                    m = bound_manifest(staged.read_bytes(), pointer)
+                    pending.append((staged, manifest_path))
                 for table in COLD_ASSETS:
                     name = table + ".parquet"
                     path = root / name
@@ -120,10 +124,13 @@ def update(cache, repo, session):
                         checked_asset(path, record)
                     except ValueError:
                         download(session, asset_url(repo, pointer["immutable_release_tag"], name),
-                                 path, expected=record)
+                                 staging / name, expected=record)
+                        pending.append((staging / name, path))
                 db.execute("begin immediate")
                 _, high_water = cached_binding(db)
                 parse_pointer(raw, high_water)
+                for staged, destination in reversed(pending):
+                    staged.replace(destination)
                 db.execute("insert or replace into channel values (1,?)", (raw,))
                 db.commit()
                 return from_binding(cache, repo, raw)

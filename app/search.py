@@ -54,12 +54,17 @@ def discovery(catalogue, filters):
         return
     chosen = [item for item in choices if item[0] in picked]
     name_groups = set()
+    organisations = set()
+    grouped_choices = {}
     facet_types = {"organisation": "organisation", "postcode": "postcode",
                    "country": "country", "location_group": "group"}
     for eid, kind, name, code, gid, _, group_key, member_match in chosen:
         facet = facet_types.get(kind, "area")
         value = {"group": gid, "postcode": code, "country": name}.get(facet, eid)
-        filters.setdefault(facet, []).append(value)
+        if kind == "organisation":
+            organisations.add(eid)
+        else:
+            filters.setdefault(facet, []).append(value)
         if member_match:
             filters["text"] = text
         if kind == "organisation" and group_key and group_key not in name_groups:
@@ -69,9 +74,13 @@ def discovery(catalogue, filters):
                 with st.expander(f"Organisation entries named {name}"):
                     for oid, label, native_code, count in matches:
                         enabled = st.checkbox(f"{label} · {native_code or oid[-12:]} · {count:,} groups",
-                                              value=oid in picked, key=f"same-name-{eid}-{oid}")
-                        if enabled:
-                            filters["organisation"].append(oid)
+                                              value=oid in picked,
+                                              key=f"same-name-{catalogue.manifest_sha256}-{token}-{group_key}-{oid}")
+                        grouped_choices[oid] = enabled
+    organisations.difference_update(grouped_choices)
+    organisations.update(oid for oid, enabled in grouped_choices.items() if enabled)
+    if organisations:
+        filters["organisation"] = sorted(organisations)
 
 
 def show_details(catalogue, filters, frame):
