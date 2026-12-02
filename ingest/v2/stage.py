@@ -16,6 +16,7 @@ from .storage import Writer, literal
 def connect(path):
     db = duckdb.connect(str(path))
     db.execute("set threads=4")
+    db.execute("set enable_progress_bar=false")
     db.execute("set memory_limit='3GB'")
     db.create_function("k", key, return_type="VARCHAR", null_handling="special")
     db.create_function("norm", normalise, ["VARCHAR"], "VARCHAR", null_handling="special")
@@ -54,7 +55,8 @@ def geography(db, root, cache, facts):
                        from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
 
 
-def stage(db, raw, work, evaluation):
+def stage(db, raw, work, evaluation, bridge_path=None):
+    from . import bridge
     schema.create_tables(db)
     writer = Writer(db)
     facts = Facts(writer,evaluation)
@@ -62,6 +64,14 @@ def stage(db, raw, work, evaluation):
     for product in PRODUCTS:
         print("Staging",product,flush=True)
         facts.product_rows(raw,product,cache)
+    codes=bridge.universe(raw)
+    entries=bridge.load(bridge_path,codes) if bridge_path else {}
+    ledger=bridge.ledger(codes,entries,evaluation)
+    bridge.include(facts,ledger,entries)
+    if bridge_path:
+        import shutil
+        shutil.copyfile(bridge_path,cache/"ord-artifact.json")
+    (work/"acquisition_status.json").write_text(json.dumps(ledger,indent=2),encoding="utf-8")
     geography(db,raw,cache,facts)
     writer.flush()
     (work/"coverage.json").write_text(json.dumps(facts.coverage,indent=2),encoding="utf-8")

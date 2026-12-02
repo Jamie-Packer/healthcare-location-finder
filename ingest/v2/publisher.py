@@ -1,0 +1,111 @@
+"""Prepare a verified candidate without modifying a published release."""
+
+import argparse
+from datetime import date, datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from ingest.channel import build_id
+from ingest.download import sha256_file
+from .changes import compare
+from .identity import checksum
+from .package import export, verify, ZIP
+from .projection import project
+from .resolution import resolve
+from .schema import RECIPES, VERSION
+from .serving import interfaces
+from .stage import connect, stage
+
+ROOT=Path(__file__).resolve().parents[2]
+
+
+def git(*args):
+    return subprocess.check_output(["git","-C",str(ROOT),*args],text=True).strip()
+
+
+def code_digest():
+    paths=git("ls-files","ingest","dbt/seeds","requirements.txt","requirements-build.txt").splitlines()
+    return checksum([(p,sha256_file(ROOT/p)) for p in paths])
+
+
+def metadata(work,build,now,enable_address,scope,ledger):
+    coverage=json.loads((work/"coverage.json").read_text())
+    rules=dict(grouping="location-grouping-1",preference="site-preference-1",organisation="org-conformance-1",
+               org_name_address_enabled=enable_address,relationships="relationship-current-1",native="fact-set-1")
+    core=scope=="full" and all(p["rows"]>0 for p in coverage)
+    return dict(build_id=build,built_at=now.isoformat(),evaluation_date=now.date().isoformat(),
+                commit=git("rev-parse","HEAD"),worktree_dirty=bool(git("status","--porcelain")),
+                producing_run=os.getenv("GITHUB_RUN_ID"),producing_attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
+                code_fingerprint=code_digest(),rule_versions=rules,consumer_interface_versions=RECIPES,
+                current_relationship_policy_version=rules["relationships"],sources=coverage,
+                data_scope=scope,required_core_complete=core,optional_coverage_state="included",
+                enrichment_state="complete" if ledger["requests"] and all(
+                    r["freshness_state"] in ("fresh","cached_usable") for r in ledger["requests"]) else "degraded",
+                freshness_policy={"ord/organisation":{"maximum_success_age_days":28},
+                  "maintained/ni_hsc_hospitals":"maintained snapshot","bulk":"current acquisition or explicitly pinned preview"})
+
+
+def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_address=False,now=None):
+    now=now or datetime.now(timezone.utc)
+    run=os.getenv("GITHUB_RUN_ID") if not fixtures else None
+    build=build_id(git("rev-parse","HEAD"),run,os.getenv("GITHUB_RUN_ATTEMPT"),now)
+    out=out.resolve()
+    out.parent.mkdir(parents=True,exist_ok=True)
+    if out.exists():
+        raise ValueError("Candidate output already exists. Choose a new directory.")
+    with TemporaryDirectory(prefix="prepare-",dir=out.parent) as tmp:
+        work=Path(tmp)
+        db=connect(work/"stage.duckdb")
+        try:
+            stage(db,raw,work,now.date(),bridge)
+            ledger=json.loads((work/"acquisition_status.json").read_text())
+            resolve(db,enable_address)
+            project(db,now.date(),ledger)
+            interfaces(db,build)
+            diff=compare(db,build,previous,v1)
+            m=metadata(work,build,now,enable_address,"fixture" if fixtures else "full",ledger)
+            m["derived_state_fingerprint"]=checksum(db.execute("""select association_state,eligibility_basis,freshness_state,
+                    count(*) from entity_location group by all order by all""").fetchall())
+            m["next_known_transition_at"]=next_transition(db,ledger,now.date())
+            export(db,work,work/"release",m,diff)
+        finally:
+            db.close()
+        verify(work/"release"/ZIP,work/"release")
+        (work/"release").rename(out)
+    return build
+
+
+def next_transition(db,ledger,today):
+    from datetime import timedelta
+    values=[date.fromisoformat(r["last_success_at"][:10])+timedelta(days=29) for r in ledger["requests"] if r["last_success_at"]]
+    for table in ("source_relationship","source_observation"):
+        for k in ("legal_start_date","legal_end_date","operational_start_date","operational_end_date"):
+            d=db.execute(f"select min({k}) from {table} where {k}>?",[today]).fetchall()[0][0]
+            if d:
+                values.append(d)
+    return min((d.isoformat() for d in values if d>today), default=None)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--fixtures",action="store_true")
+    p.add_argument("--raw",type=Path)
+    p.add_argument("--out",type=Path)
+    p.add_argument("--previous",type=Path,help="Verified prior compatible release directory")
+    p.add_argument("--v1",type=Path,help="Pinned v1 migration bundle and cache directory")
+    p.add_argument("--bridge",type=Path)
+    p.add_argument("--org-name-address",action="store_true",help="Evaluate the optional provider address comparison")
+    a=p.parse_args()
+    raw=a.raw or ROOT/("dbt/fixtures" if a.fixtures else "data/raw")
+    out=a.out or ROOT/"data/build"/("fixture-v2-" if a.fixtures else "candidate-v2-").__add__(
+        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    print(build(raw,out,a.fixtures,a.previous,a.v1,a.bridge,a.org_name_address),out)
+
+
+if __name__=="__main__":
+    main()

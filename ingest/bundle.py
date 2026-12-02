@@ -549,7 +549,13 @@ def main() -> None:
     parser.add_argument("--parquet", type=Path, default=None, help="Mart directory to compare with the CSV files")
     args = parser.parse_args()
     try:
-        manifest = verify_zip(args.zip_path, args.parquet)
+        with zipfile.ZipFile(args.zip_path) as archive:
+            version = json.loads(archive.read("manifest.json"))["schema_version"]
+        if version == "2.0.0":
+            from ingest.v2.package import verify
+            manifest = verify(args.zip_path, args.parquet)
+        else:
+            manifest = verify_zip(args.zip_path, args.parquet)
     except ValidationError as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from exc
