@@ -141,7 +141,7 @@ def structural(db,w,before,build):
             ambiguous=len(edges[a])>1 or len(reverse[b])>1
             if kind=="organisation" and (not a or not b) and (a or b) in replaced:
                 continue
-            scope="not_comparable" if not a or not b or not shared else "ambiguous_overlap" if ambiguous else "same_member_set" if same else "changed_member_set"
+            scope="not_comparable" if not a or not b else "ambiguous_overlap" if ambiguous else "same_member_set" if same else "changed_member_set"
             reasons=[]
             if not a or not b:
                 reasons.append("introduced" if b else "absent")

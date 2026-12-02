@@ -1,6 +1,8 @@
 from datetime import date, datetime, timezone
+from io import BytesIO
 import json
 from pathlib import Path
+import zipfile
 
 import pytest
 
@@ -81,6 +83,55 @@ def test_cross_run_artifact_binding_rejects_wrong_branch_workflow_commit_and_age
     monkeypatch.setattr(api,"download_bridge",download)
     assert api.bridge_cache([code],"main",output)==output
     assert json.loads(output.read_text())["manifest"]["run"]=="4"
+
+
+def test_bridge_download_verifies_bytes_and_zip_inventory(tmp_path, monkeypatch):
+    api = GitHub("example/reference", None)
+    output = tmp_path / "ord-artifact.json"
+    payload = b'{"fixture":true}'
+
+    def archive(name, data):
+        spool = BytesIO()
+        with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr(name, data)
+        return spool.getvalue()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, size):
+            yield data
+
+    def get(url, *, timeout, stream):
+        assert url.endswith("/repos/example/reference/actions/artifacts/123/zip")
+        return Response()
+
+    monkeypatch.setattr(api.session, "get", get)
+    data = archive("ord-artifact.json", payload)
+    item = dict(id=123, size_in_bytes=len(data), digest=f"sha256:{digest(data)}")
+    api.download_bridge(item, output)
+    assert output.read_bytes() == payload
+
+    for overrides, error in [({"digest": None}, "Missing cache artifact digest"),
+                             ({"digest": "sha256:" + "0" * 64}, "Asset verification failed"),
+                             ({"size_in_bytes": len(data) - 1}, "Asset exceeds declared size")]:
+        with pytest.raises(ValueError, match=error):
+            api.download_bridge({**item, **overrides}, output)
+        assert not output.with_suffix(".zip").exists()
+
+    for name, content in [("unexpected.json", payload), ("ord-artifact.json", b"0" * 64_000_001)]:
+        data = archive(name, content)
+        with pytest.raises(ValueError, match="Invalid bridge artifact inventory"):
+            api.download_bridge(dict(id=123, size_in_bytes=len(data), digest=f"sha256:{digest(data)}"), output)
+        assert output.read_bytes() == payload
+        assert not output.with_suffix(".zip").exists()
 
 
 def test_preflight_respects_due_transition_and_changes_in_rules_or_coverage():

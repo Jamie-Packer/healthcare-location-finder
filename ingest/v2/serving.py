@@ -9,9 +9,7 @@ from .storage import literal
 HISTORICAL_OBSERVATIONS = """
     with dated as (
         select source_observation_id, source_record_id, source_product_id,
-            coalesce(source_updated_date,effective_date) as comparable_date,
-            count(*) filter (where coalesce(source_updated_date,effective_date) is null)
-                over (partition by source_record_id,source_product_id) as undated
+            coalesce(source_updated_date,effective_date) as comparable_date
         from source_observation join source_edition using(source_edition_id)
         where record_state='active' and record_kind in ('site','service','practice','service_base')
     )
@@ -20,7 +18,7 @@ HISTORICAL_OBSERVATIONS = """
     select prior.source_observation_id from location_record l
     join dated chosen on chosen.source_observation_id=l.selected_observation_id
     join dated prior on prior.source_record_id=chosen.source_record_id and prior.source_product_id=chosen.source_product_id
-    where chosen.undated=0 and prior.comparable_date<chosen.comparable_date
+    where prior.comparable_date<chosen.comparable_date
 """
 
 
@@ -111,6 +109,8 @@ def interfaces(db, build):
         case when l.assertion_id is not null then 'source_relationship' when l.source_address_id is not null then
         'source_address' else 'source_observation' end,coalesce(l.assertion_id,l.source_address_id,l.evidence_observation_id),
         case when l.association_type='postcode' then 'postcode:'||a.postcode_lookup_outcome
+             when l.association_type='geography' then concat_ws(':', e.entity_type, l.geography_basis,
+                  coalesce(r.native_relation_label,r.native_relation_code))
              else coalesce(r.native_relation_label,r.native_relation_code,l.geography_basis,l.association_type) end,
         e.display_name,
         e.code_system,e.organisation_id,l.relation_kind,l.current_eligible,l.derivation_rule

@@ -1,7 +1,9 @@
 import csv
+from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
+import shutil
 
 import duckdb
 import openpyxl
@@ -63,6 +65,72 @@ def test_country_and_service_facets_and_member_address_agreement():
             assert not db.execute(*witnesses(filters)).fetchall()
         result = db.execute(*witnesses({"category":["hospital","other"],"postcode":["ME78YH"]})).fetchall()
         assert {r[2] for r in result} == {"clinic"}
+
+
+def test_autocomplete_keeps_all_compatible_address_routes(tmp_path):
+    from ingest.v2.publisher import build as publish
+
+    raw = tmp_path / "raw"
+    shutil.copytree(ROOT / "dbt/fixtures", raw)
+    path = raw / "ciw/services.csv"
+    path.write_text("service_urn,name,service_type,postcode,other_service_postcodes\n"
+                    'SIN-TEST,Example Care Home,Care Home Service,CF10 1AA,"NP20 1AA\nTN24 0LZ"\n',
+                    encoding="utf-8")
+    release = tmp_path / "release"
+    publish(raw, release, fixtures=True, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    cat = local_catalogue(release)
+    facets = {"country": ["Wales"], "category": ["care_home"]}
+    for code, expected in [("CF101AA", 1), ("NP201AA", 1), ("TN240LZ", 0)]:
+        hits = {row[0] for row in catalogue.find(cat, code, facets)}
+        assert (f"postcode:{code}" in hits) == bool(expected)
+        assert catalogue.results(cat, {**facets, "postcode": [code]})[0] == expected
+    # A candidate for an already active facet can qualify independently.
+    assert "postcode:NP201AA" in {row[0] for row in catalogue.find(cat, "NP20 1AA", {**facets, "postcode": ["CF101AA"]})}
+
+
+def test_verifier_keeps_the_exact_address_on_member_routes(tmp_path):
+    from ingest.v2.package import asset, verify, write_json
+    from ingest.v2.publisher import build as publish
+    from ingest.v2.schema import TERM_EXACT_FIELDS
+    from ingest.v2.stage import connect
+    from ingest.v2.storage import literal
+
+    raw = tmp_path / "raw"
+    shutil.copytree(ROOT / "dbt/fixtures", raw)
+    (raw / "ciw/services.csv").write_text("service_urn,name,service_type,postcode,other_service_postcodes\n"
+        "SIN-TEST,Example Care Home,Care Home Service,CF10 1AA,NP20 1AA\n", encoding="utf-8")
+    release = tmp_path / "release"
+    publish(raw, release, fixtures=True, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    path = release / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    with connect(":memory:") as db:
+        db.execute(f"create view filter_data as select * from read_parquet({literal(release/'member_filter.parquet')})")
+        record, wrong_address = db.execute("""select p.source_record_id, p.address_id from filter_data p
+            join filter_data a using(source_record_id) where p.facet='postcode' and p.facet_value='NP201AA'
+            and a.facet='postcode' and a.facet_value='CF101AA'""").fetchone()
+        address_fields = ",".join(f"lower({n}::varchar)" if n in ("current_eligible", "is_historical") else n
+                                  for n in TERM_EXACT_FIELDS)
+        target = f"source_record_id is not distinct from {literal(record)}"
+        edits = [
+            ("reference_term", "term location route", f"""select * replace (k('rt2',{address_fields}) as reference_term_id)
+                from (select * replace ({literal(wrong_address)} as claim_id) from incoming
+                      where {target} and source_projection_table='search_entity' and term_kind='postcode' and term_text='CF101AA')
+                union all select * from incoming where not ({target} and source_projection_table='search_entity'
+                    and term_kind='postcode' and term_text='CF101AA')"""),
+            ("member_filter", "member filter association route", f"""select * replace (case when facet='postcode'
+                 and {target} and facet_value='CF101AA' then {literal(wrong_address)} else address_id end as address_id) from incoming"""),
+        ]
+        for name, expected, edit in edits:
+            original = release / f"{name}.parquet"
+            bad = tmp_path / f"bad-{name}.parquet"
+            db.execute(f"create or replace view incoming as select * from read_parquet({literal(original)})")
+            db.execute(f"copy ({edit}) to {literal(bad)} (format parquet)")
+            original_bytes = original.read_bytes()
+            bad.replace(original)
+            write_json(path, {**manifest, "assets": {**manifest["assets"], original.name: asset(original)}})
+            with pytest.raises(ValueError, match=expected):
+                verify(release)
+            original.write_bytes(original_bytes)
 
 
 def test_download_preserves_binding_order_and_keyword_witnesses(build):

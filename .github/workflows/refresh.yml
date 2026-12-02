@@ -1,4 +1,4 @@
-name: Prepare healthcare reference v2
+name: Refresh healthcare reference
 
 on:
   schedule:
@@ -45,10 +45,21 @@ concurrency:
 permissions: {}
 
 jobs:
+  legacy:
+    if: >-
+      github.event_name == 'schedule' &&
+      (vars.REFERENCE_V2_PROMOTION_ENABLED != 'true' ||
+       github.ref_name != (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch))
+    permissions:
+      contents: write
+      issues: write
+    uses: ./.github/workflows/reference_v1_refresh.yml
+
   build:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.operation == 'prepare') ||
-      (github.event_name == 'schedule' && vars.REFERENCE_V2_PROMOTION_ENABLED == 'true')
+      (github.event_name == 'schedule' && vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' &&
+       github.ref_name == (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

@@ -41,7 +41,7 @@ def canonical_filters(filters):
     return tuple(output)
 
 
-def witnesses(filters):
+def _route_ctes(filters):
     predicates=[]
     args=[]
     for facet,values in canonical_filters(filters):
@@ -54,16 +54,31 @@ def witnesses(filters):
             args.extend((facet,*values))
         predicates.append(clause)
     if not predicates:
-        return "select * from member_filter where facet='group'",[]
-    # Use an address as a candidate route only for members having address-bound predicates.
-    # A null-address (member-wide) fact can participate on every compatible route.
+        return "", []
+    # Member-wide hits can participate on every route. A null route itself
+    # qualifies only when member-wide hits satisfy all predicates.
     selects=[f"select *,{i} predicate_no from member_filter where {c}" for i,c in enumerate(predicates)]
     sql=f"""with hits as ({" union all ".join(selects)}), routes as (
         select distinct source_record_id,address_id from hits), qualified as (
         select x.source_record_id,x.address_id from routes x join hits h on h.source_record_id=x.source_record_id
-        and (h.address_id is null or h.address_id=x.address_id) group by 1,2 having count(distinct h.predicate_no)={len(selects)}
-        qualify row_number() over(partition by x.source_record_id order by x.address_id nulls last)=1)
-        select h.* exclude(predicate_no) from qualified x join hits h on h.source_record_id=x.source_record_id
+        and (h.address_id is null or h.address_id=x.address_id) group by 1,2 having count(distinct h.predicate_no)={len(selects)})"""
+    return sql, args
+
+
+def qualifying_routes(filters):
+    ctes, args = _route_ctes(filters)
+    if not ctes:
+        return "select source_record_id,address_id from member_filter where facet='group'", []
+    return ctes + " select * from qualified", args
+
+
+def witnesses(filters):
+    ctes, args = _route_ctes(filters)
+    if not ctes:
+        return "select * from member_filter where facet='group'", []
+    sql=ctes+""", chosen as (
+        select * from qualified qualify row_number() over(partition by source_record_id order by address_id nulls last)=1)
+        select h.* exclude(predicate_no) from chosen x join hits h on h.source_record_id=x.source_record_id
         and (h.address_id is null or h.address_id=x.address_id) qualify row_number() over(
         partition by h.source_record_id,h.predicate_no order by h.evidence_table,h.evidence_id)=1"""
     return sql,args

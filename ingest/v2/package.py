@@ -12,7 +12,7 @@ import zipfile
 from ingest.channel import SHA256, release_tag
 from ingest.contract import attribution_markdown
 from ingest.download import sha256_file
-from .checks import validate
+from .checks import reject, validate
 from .metadata_schema import verify_json
 from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, SQL_TYPES, columns, references, primary, fingerprint, enum_values
 from .stage import connect
@@ -63,7 +63,7 @@ def export(db, work, out, manifest, diff):
         path = out / (table + ".parquet")
         order = primary(table) if table in TABLES else {
             "reference_term": "reference_term_id",
-            "group_member_detail": "location_group_id,source_record_id,detail_kind,evidence_id,value_text",
+            "group_member_detail": "location_group_id,source_record_id,detail_kind,evidence_id,value_text,native_label",
             "location_group_export": "location_group_id",
             "member_filter": "location_group_id,source_record_id,facet,evidence_id",
         }[table]
@@ -94,6 +94,14 @@ def validate_manifest(m):
     if m["schema_version"]!=VERSION or m["contract_sha256"]!=fingerprint():
         raise ValueError("Unsupported reference contract")
     release_tag(m["build_id"],"preview")
+    try:
+        built_at = datetime.fromisoformat(m.get("built_at"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid build timestamp") from exc
+    if built_at.utcoffset() != timezone.utc.utcoffset(None):
+        raise ValueError("Build timestamp must be UTC")
+    if m.get("evaluation_date") != built_at.date().isoformat():
+        raise ValueError("Evaluation date differs from the UTC build date")
     if set(m["tables"])!=set(TABLES) or m["serving"]!=ASSETS:
         raise ValueError("Unexpected table inventory")
     if set(m["assets"])!={t+".parquet" for t in [*TABLES,*ASSETS]}|{"source-cache.zip"}:
@@ -185,6 +193,8 @@ def verify(directory):
                           f"where {pk}<previous limit 1").fetchone():
                 raise ValueError(f"Row order mismatch for {table}")
         validate(db)
+        reject(db, "association evaluation date", f"""select 1 from entity_location
+            where evaluation_date is distinct from date {literal(m['evaluation_date'])}""")
         verify_coverage(db, m)
         for r in acquisition["requests"]:
             if r["source_edition_id"] and not db.execute("""select 1 from source_edition where

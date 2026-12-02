@@ -10,7 +10,7 @@ import duckdb
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
-from ingest.v2.filters import FILTER_VERSION, canonical_filters, witnesses
+from ingest.v2.filters import FILTER_VERSION, canonical_filters, qualifying_routes, witnesses
 from ingest.v2.identity import normalise, postcode
 from ingest.v2.storage import literal
 
@@ -18,7 +18,7 @@ MAX_DETAIL_ROWS = 200_000
 MAX_EXCEL_ROWS = 200_000
 PREVIEW_ROWS = 100
 SERVING = ("search_entity", "organisation", "member_filter", "location_group_export")
-DETAIL_ORDER = "location_group_id, source_record_id, detail_kind, evidence_id, value_text"
+DETAIL_ORDER = "location_group_id, source_record_id, detail_kind, evidence_id, value_text, native_label"
 SUMMARY_ORDER = "display_name, location_group_id"
 
 
@@ -35,23 +35,38 @@ def query(catalogue, *tables):
         yield db
 
 
+def available_facets(filters, facets):
+    active = dict(canonical_filters(filters))
+    searches = [(filters, [facet for facet in facets if facet not in active])]
+    # A new value in an active facet is an OR alternative. It must satisfy
+    # the other facets on its own route.
+    searches.extend(({k: v for k, v in filters.items() if k != facet}, [facet])
+                    for facet in facets if facet in active)
+    queries, params = [], []
+    for route_filters, candidate_facets in searches:
+        if not candidate_facets:
+            continue
+        routes, args = qualifying_routes(route_filters)
+        queries.append(f"""select distinct m.facet,m.facet_value from member_filter m join ({routes}) r
+            using(source_record_id) where m.facet in ({','.join('?' for _ in candidate_facets)})
+            and (m.address_id is null or r.address_id is null or m.address_id=r.address_id)""")
+        params.extend([*args, *candidate_facets])
+    return " union all ".join(queries), params
+
+
 def find(catalogue, text, facets):
     value = normalise(text)
     if not value:
         return []
     sql, params = witnesses({**facets, "text": text})
-    base_sql, base_params = witnesses(facets)
+    base_sql, base_params = available_facets(facets, ("organisation", "postcode", "country", "area"))
     restricted = bool(canonical_filters(facets))
     with query(catalogue, *SERVING) as db:
         # Discover a typed entity or a member-scoped name/code. The match mode
         # controls whether choosing a group also applies the original member term.
         return db.execute(f"""
             with member_hits as (select distinct location_group_id from ({sql})),
-                 available as (
-                    select distinct m.facet,m.facet_value from member_filter m join ({base_sql}) f
-                    using(reference_build_id,location_group_id,source_record_id)
-                    where m.address_id is null or f.address_id is null or m.address_id=f.address_id
-                 ),
+                 available as ({base_sql}),
                  matching as (
                     select e.entity_id, e.entity_type, e.display_name, e.code, e.code_system,
                            e.location_group_id, e.location_group_count,
@@ -79,15 +94,12 @@ def find(catalogue, text, facets):
 
 
 def same_name(catalogue, key, facets):
-    sql, params = witnesses(facets)
+    sql, params = available_facets(facets, ("organisation",))
     with query(catalogue, "search_entity", "organisation", "member_filter") as db:
         return db.execute(f"""select e.entity_id,e.display_name,e.code,e.location_group_count
             from search_entity e join organisation o using(organisation_id)
             where o.organisation_name_group_key = ? and (not ? or exists(
-                select 1 from member_filter m join ({sql}) f
-                using(reference_build_id,location_group_id,source_record_id)
-                where m.facet='organisation' and m.facet_value=e.entity_id
-                and (m.address_id is null or f.address_id is null or m.address_id=f.address_id)
+                select 1 from ({sql}) f where f.facet_value=e.entity_id
             )) order by e.display_name,e.entity_id""",
             [key, bool(canonical_filters(facets)), *params]).fetchall()
 

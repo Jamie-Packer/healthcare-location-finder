@@ -81,18 +81,19 @@ def category(product, kind, row, mapping):
         return None
     if kind == "practice":
         return "gp"
-    label = row.get("service_type") or row.get("category") or row.get("primary_category") or ""
+    label = next((row[k] for k in ("service_type", "category", "primary_category") if text(row.get(k))), "")
     if row.get("care_home") == "Y":
         return "care_home"
     mapped = mapping.get((product.split("/")[0],label))
     if mapped and mapped != "other":
         return mapped
-    if product in ("phs/hospitals","maintained/ni_hsc_hospitals") or "HOSPITAL" in (normalise(label + " " + (row.get("name") or "")) or ""):
-        return "hospital"
     if label.lower().startswith("gp") or "general practice" in label.lower():
         return "gp"
     if "community based adult social care" in label.lower():
         return "home_care"
+    if product in ("phs/hospitals", "maintained/ni_hsc_hospitals") or "HOSPITAL" in (
+            normalise(label or row.get("name")) or ""):
+        return "hospital"
     return "other"
 
 
@@ -189,7 +190,7 @@ class Facts:
             attrs.append((path,"observation_date_issue",1,"text",reason))
         if interval_issue:
             attrs.append(("Date", "observation_date_issue", 1, "text", interval_issue))
-            if state == "active":
+            if interval_issue == "invalid_applicable_interval" and state == "active":
                 state, scope = "unknown", "explicit"
         self.w.add("source_observation", source_observation_id=oid, source_record_id=rid,
                    source_edition_id=self.edition,observation_origin=origin,source_locator=self.locator,

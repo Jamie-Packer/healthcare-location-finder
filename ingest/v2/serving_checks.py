@@ -78,9 +78,14 @@ def verify_terms(db):
             t.source_observation_id is distinct from n.source_observation_id)""")
     paths = {
         "entity_alias":("alias_id", "alias_text",
-             "p.entity_id=t.entity_id and p.source_record_id is not distinct from t.source_record_id and p.alias_text=t.term_text"),
+             """p.entity_id=t.entity_id and p.source_record_id is not distinct from t.source_record_id
+                and p.alias_text=t.term_text and p.source_name_id is not distinct from t.claim_id
+                and p.derivation_rule is not distinct from t.derivation_rule"""),
         "entity_identifier":("entity_identifier_id","identifier_value",
-             "p.entity_id=t.entity_id and p.source_record_id is not distinct from t.source_record_id and p.identifier_value=t.term_text and p.identifier_system=t.identifier_system"),
+             """p.entity_id=t.entity_id and p.source_record_id is not distinct from t.source_record_id
+                and p.identifier_value=t.term_text and p.identifier_system=t.identifier_system
+                and p.source_identifier_id is not distinct from t.claim_id
+                and p.derivation_rule is not distinct from t.derivation_rule"""),
         "entity_location":("entity_location_id","entity_id",
              "p.entity_id=t.entity_id and p.entity_location_id=t.entity_location_id and p.source_record_id=t.source_record_id and p.location_group_id=t.location_group_id and p.current_eligible"),
         "search_entity":("entity_id","display_name",
@@ -103,6 +108,8 @@ def verify_terms(db):
     reject(db,"term location route","""select 1 from reference_term t left join entity_location l using(entity_location_id)
         where t.source_projection_table='search_entity' and (l.entity_location_id is null or l.entity_id<>t.entity_id
         or l.source_record_id is distinct from t.source_record_id or l.location_group_id is distinct from t.location_group_id
+        or l.source_address_id is distinct from t.claim_id or l.association_type<>t.term_kind
+        or l.derivation_rule is distinct from t.derivation_rule
         or not l.current_eligible)""")
 
 
@@ -129,3 +136,10 @@ def verify_groups(db):
         where l.location_group_id is null or f.source_observation_id<>l.selected_observation_id
         or (f.address_id is not null and o.source_record_id is distinct from f.source_record_id)
         or f.facet not in ('country','category','organisation','postcode','area','group','name','identifier')""")
+    reject(db,"member filter association route", """select 1 from member_filter f
+        anti join entity_location l on l.entity_location_id=f.evidence_id
+            and l.location_group_id=f.location_group_id and l.source_record_id=f.source_record_id
+            and l.source_address_id is not distinct from f.address_id and l.current_eligible
+        where f.facet in ('country','organisation','postcode','area') and f.evidence_table='entity_location'
+        union all select 1 from member_filter
+        where (facet in ('country','organisation','postcode','area'))<>(evidence_table='entity_location')""")

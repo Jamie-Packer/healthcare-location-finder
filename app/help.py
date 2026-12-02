@@ -36,11 +36,12 @@ st.markdown("""
 - **Organisation association** describes a publisher's assertion about a member. The recorded role and source qualify its extent.
 - **Postcode and area** come from member addresses, a source area field or the declared country of a product.
   Terminology and areas follow the supplying register or postcode lookup edition. Unitary areas can appear as local authorities.
-- **Acquired history** is searched separately. It includes inactive observations and older, comparably dated observations from the same product for a selected location member. Coverage depends on the editions acquired.
+- **Acquired history** is searched separately. It includes inactive observations and observations from the same product with a date strictly older than the selected member observation. Coverage depends on the editions acquired.
 
 Service and geography filters must agree on a contributing record. Compatible address evidence is required when filters
 depend on an address. The summary keeps the group's representative display details. Inspect the filter witnesses to
-see which records qualified. Use **Show other records at the selected postcodes** to discover nearby catalogue entries.
+see which records qualified. Search suggestions can use any compatible address. Member evidence shows the geography
+type and basis. Use **Show other records at the selected postcodes** to discover nearby catalogue entries.
 """)
 
 st.header("How current the data is")

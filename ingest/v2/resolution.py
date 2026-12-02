@@ -139,6 +139,7 @@ def organisations(db,w,enable_address):
     basis={}
     seen=set()
     verified=set()
+    nhs_crosswalks=set()
     for level in edges:
         proposed=Components(org)
         for r in org:
@@ -171,6 +172,7 @@ def organisations(db,w,enable_address):
                     basis.setdefault(r,("verified_cross_reference" if reason=="legacy_validated_cross_reference" else reason,
                                         claims[0][3]))
                 if reason=="legacy_validated_cross_reference":
+                    nhs_crosswalks.add((a,b))
                     cqc=org[a] if org[a]["ns"]=="cqc_provider" else org[b]
                     if cqc["oid"] not in verified:
                         verified.add(cqc["oid"])
@@ -207,19 +209,21 @@ def organisations(db,w,enable_address):
             mapping[r]=oid
             w.add("organisation_record",organisation_record_id=key("or1",oid,r),organisation_id=oid,
                   source_record_id=r,mapping_basis=b,evidence_key=e,method_version=ORG_RULE)
-    return mapping
+    return mapping, nhs_crosswalks
 
 
-def locations(db,w,orgs):
+def locations(db,w,orgs,nhs_crosswalks):
     sites={r["rid"]:r for r in rows(db,"select * from selected")}
     graph=Components(sites)
     parents=defaultdict(set)
+    parent_records=defaultdict(set)
     parent_claims=defaultdict(set)
     for r in rows(db,"""select distinct subject_record_id rid,target_record_id as target, assertion_id
                        from source_relationship join selected on subject_observation_id=oid
                        where interpretation_kind in ('operator_of_source_record','registered_provider_of_source_record')"""):
         if r["target"] in orgs:
             parents[r["rid"]].add(orgs[r["target"]])
+            parent_records[r["rid"]].add(r["target"])
             parent_claims[r["rid"]].add(r["assertion_id"])
     candidates=defaultdict(list)
     for r in rows(db,"select * from site_identity_candidates order by target,rid,claim"):
@@ -234,7 +238,8 @@ def locations(db,w,orgs):
             ambiguous=(link["observation_conflict"] or link["target_conflict"] or link["source_conflict"] or
                        (len(explicit)>1 if direct else len(sources)>1))
             compatible=link["kind"]=="service"
-            shared_parent=bool(parents[a] and parents[a]==parents[b] and len(parents[a])==1)
+            shared_parent=len(parents[a])==1 and parents[a]==parents[b] and any(
+                tuple(sorted((left,right))) in nhs_crosswalks for left in parent_records[a] for right in parent_records[b])
             accepted=compatible and not ambiguous and (direct or shared_parent)
             reason=("explicit_cross_reference" if direct else "legacy_validated_cross_reference") if accepted else (
                 "ambiguous_target" if ambiguous else "incompatible_grain" if not compatible else "insufficient_evidence")
@@ -302,6 +307,6 @@ def locations(db,w,orgs):
 def resolve(db, enable_address=False):
     selection_stages(db)
     writer=Writer(db)
-    mapping=organisations(db,writer,enable_address)
-    locations(db,writer,mapping)
+    mapping,nhs_crosswalks=organisations(db,writer,enable_address)
+    locations(db,writer,mapping,nhs_crosswalks)
     writer.flush()

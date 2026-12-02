@@ -114,3 +114,25 @@ def test_workflows_share_one_serial_v2_writer():
     for name in ("refresh.yml","reference_v2_promote.yml","ods_bridge_cache.yml"):
         assert "data-latest" not in (root/name).read_text()
 
+
+def test_one_scheduled_publisher_with_legacy_fallback():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    refresh = yaml.load((root / "refresh.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    call = refresh["jobs"]["legacy"]
+    v2 = refresh["jobs"]["build"]
+    legacy = yaml.load((root / Path(call["uses"]).name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert refresh["on"]["schedule"] == [{"cron": "0 4 * * 1"}]
+    assert set(legacy["on"]) == {"workflow_call"}
+    assert call["if"].startswith("github.event_name == 'schedule' &&")
+    assert "REFERENCE_V2_PROMOTION_ENABLED != 'true'" in call["if"]
+    assert "github.ref_name != " in call["if"]
+    assert "REFERENCE_V2_PROMOTION_ENABLED == 'true'" in v2["if"]
+    assert "github.ref_name == " in v2["if"]
+    for job in legacy["jobs"].values():
+        assert all(call["permissions"][key] == "write" for key in job["permissions"])
+    assert any("legacy_main()" in step.get("run", "") for step in legacy["jobs"]["build"]["steps"])
+

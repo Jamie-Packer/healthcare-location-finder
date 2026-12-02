@@ -112,6 +112,58 @@ def test_distinct_explicit_site_targets_are_ambiguous(stage_db):
     ]
 
 
+def test_company_number_conformance_does_not_support_legacy_site_link(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    oid = stage_db.execute("select source_observation_id from source_observation where source_record_id=?",
+                           [key("sr1", "ods", "IND")]).fetchone()[0]
+    facts.w.add("source_identifier", source_identifier_id=key("si1", oid, "company_number", "12345678"),
+                source_observation_id=oid, source_field="company_number", identifier_system="uk_companies_house",
+                identifier_value="12345678", identifier_canonical="12345678", identifier_role="legal_registration",
+                claim_basis="source_asserted")
+    facts.product = "cqc/locations"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "independent-site"
+    facts.consume(dict(code="IND1", name="Regulator site", postcode="TN24 0LZ", provider_id="1-999",
+                       provider_name="Independent provider", company_number="12345678"),
+                  "code", "cqc_location", "service", "cqc")
+    facts.w.flush()
+    resolve(stage_db)
+    assert stage_db.execute("""select decision_kind, decision_outcome, reason_code
+        from resolution_decision d join source_record a on a.source_record_id=d.left_record_id
+        join source_record b on b.source_record_id=d.right_record_id
+        where (a.canonical_identifier='IND' and b.canonical_identifier='1-999')
+           or (b.canonical_identifier='IND' and a.canonical_identifier='1-999')
+           or (a.canonical_identifier='IND1' and b.canonical_identifier='IND1')
+        order by decision_kind""").fetchall() == [
+        ("location_identity_link", "withheld", "insufficient_evidence"),
+        ("organisation_identity_link", "accepted", "qualified_identifier"),
+    ]
+
+
+@pytest.mark.parametrize(("label", "name", "kind", "category", "decision"), [
+    ("GP Services", "Hospital Road Surgery", "service", "gp", None),
+    ("Community based adult social care services", "Hospital to Home Care", "service_base", "home_care", "withheld"),
+])
+def test_explicit_cqc_category_precedes_hospital_name(stage_db, label, name, kind, category, decision):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "cqc/locations"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "category-and-site-code"
+    record = facts.record("cqc_location", "1-999")
+    oid = facts.observe(record, "cqc_location", dict(code="1-999", name=name, primary_category=label,
+                                                    ods_code="IND1" if decision else None,
+                                                    postcode="TN24 0LZ", care_home="N"),
+                        "code", "service")
+    facts.w.flush()
+    resolve(stage_db)
+    assert stage_db.execute("""select record_kind, service_category from source_observation
+        where source_observation_id=?""", [oid]).fetchone() == (kind, category)
+    assert stage_db.execute("""select decision_outcome from resolution_decision
+        where decision_kind='location_identity_link' and ? in (left_record_id,right_record_id)""", [record]).fetchall() == (
+        [(decision,)] if decision else []
+    )
+
+
 def test_validator_rejects_missing_mapping_half_code_and_wrong_claim_owner(stage_db):
     resolve(stage_db)
     project(stage_db,DATE,{"requests":[]})
@@ -167,7 +219,7 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
     codes=bridge.universe(raw,evaluation=DATE)
     code=codes[0]
     response=dict(code=code,name="Example community hospital",status="Active",record_class="RC2",
-                  updated="2026-11-01",dates=[["Operational","2009-01-01",None]],
+                  updated="2026-11-01",dates=[["Operational","2009-01-01",None],["Operational","not-a-date",None]],
                   roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],
                   relationships=[dict(code="RE6",instance="000828",status="Active",target="7A4",
                                       target_role="RO142",role_instance="0048",
@@ -206,6 +258,12 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
             resolve(db)
             project(db,day,json.loads((root/"acquisition_status.json").read_text()))
             validate(db)
+            assert db.execute("""select o.record_state, a.value_text from source_relationship r
+                join source_observation o on o.source_observation_id=r.subject_observation_id
+                join source_attribute a on a.source_observation_id=o.source_observation_id
+                where r.native_relationship_id='000828' and a.attribute_key='observation_date_issue'""").fetchall() == [
+                ("active", "unselected_invalid_interval"),
+            ]
             assert db.execute("""select interpretation_kind,target_role_code from source_relationship
                      where native_relationship_id='000829'""").fetchall()==[("geography_of_source_record","RO185")]
             assert db.execute("""select association_state,eligibility_basis from entity_location
@@ -261,8 +319,8 @@ def test_ord_preserves_an_invalid_sibling_on_the_observation(stage_db):
         from source_observation join source_attribute using(source_observation_id)
         where source_edition_id='example-ord' and attribute_key in ('native_date_intervals','observation_date_issue')
         order by attribute_key""").fetchall() == [
-        ("unknown", date(2020, 1, 1), "native_date_intervals", bridge.canonical(dates)),
-        ("unknown", date(2020, 1, 1), "observation_date_issue", "unselected_invalid_interval"),
+        ("active", date(2020, 1, 1), "native_date_intervals", bridge.canonical(dates)),
+        ("active", date(2020, 1, 1), "observation_date_issue", "unselected_invalid_interval"),
     ]
 
 
@@ -317,6 +375,43 @@ def test_non_empty_closed_terms_are_opt_in_and_do_not_acquire_a_group(v2_release
     assert not list(v2_release.glob("*.csv"))
     assert sorted(p.name for p in v2_release.glob("*.zip")) == ["source-cache.zip"]
     assert verify(v2_release)["comparison_kind"]=="first_v2"
+
+
+def test_detail_preserves_same_named_geography_levels(stage_db):
+    stage_db.execute("update geo_LAD set name='Kent' where code='E07000001'")
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    interfaces(stage_db, "geography-test-build")
+    assert stage_db.execute("""select d.native_label, d.evidence_id from group_member_detail d
+        join source_record r using(source_record_id)
+        where r.canonical_identifier='1-100' and d.detail_kind='geography' and d.value_text='Kent'
+        order by d.native_label""").fetchall() == [
+        (f"{level}:postcode_lookup", claim) for level in ("county", "local_authority")
+        for (claim,) in stage_db.execute("""select a.source_address_id from source_address a
+            join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+            where r.canonical_identifier='1-100'""").fetchall()
+    ]
+
+
+def test_same_group_key_with_disjoint_members_reports_scope_change(stage_db):
+    from ingest.v2.changes import structural
+
+    resolve(stage_db)
+    for table in ("location_group", "location_record", "organisation", "organisation_record",
+                  "source_attribute", "source_observation", "source_edition", "source_relationship"):
+        stage_db.execute(f"create table old_{table} as select * from {table}")
+    gid, member = stage_db.execute("""select g.location_group_id, r.source_record_id
+        from location_group g join location_record r using(location_group_id)
+        where g.member_record_count=1 order by g.location_group_id limit 1""").fetchone()
+    stage_db.execute("update old_location_record set source_record_id='prior-member' where location_group_id=?", [gid])
+    writer = Writer(stage_db)
+    details = structural(stage_db, writer, "before", "after")
+    writer.flush()
+    change_id, scope, witness = stage_db.execute("""select identity_change_id, scope_comparison, evidence_source_record_id
+        from identity_changes where previous_entity_id=? and entity_id=? and change_kind='membership_changed'""",
+        [gid, gid]).fetchone()
+    assert (scope, witness) == ("changed_member_set", None)
+    assert details[change_id] == {"reasons": ["membership_changed"], "previous_members": ["prior-member"], "members": [member]}
 
 
 def test_current_observation_policy_and_complete_pair_preference(stage_db):
@@ -393,6 +488,32 @@ def test_verifier_rejects_rehashed_bad_projections(v2_release, tmp_path):
         verify(release)
 
 
+def test_verifier_binds_evaluation_date_to_the_manifest_and_associations(v2_release, tmp_path):
+    release = tmp_path / "evaluation-date"
+    shutil.copytree(v2_release, release)
+    path = release / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    for overrides, error in [({"evaluation_date": None}, "Evaluation date"),
+                             ({"evaluation_date": "2026-12-1"}, "Evaluation date"),
+                             ({"evaluation_date": "2026-12-01"}, "Evaluation date"),
+                             ({"built_at": "2026-12-02T01:00:00+01:00"}, "must be UTC")]:
+        write_json(path, {**manifest, **overrides})
+        with pytest.raises(ValueError, match=error):
+            verify(release)
+
+    association = release / "entity_location.parquet"
+    tampered = tmp_path / "association.parquet"
+    with duckdb.connect() as db:
+        db.execute(f"""copy (select * replace (date '2026-12-01' as evaluation_date)
+            from read_parquet({literal(association)}) order by entity_location_id)
+            to {literal(tampered)} (format parquet)""")
+    tampered.replace(association)
+    manifest["assets"][association.name] = asset(association)
+    write_json(path, manifest)
+    with pytest.raises(ValueError, match="association evaluation date"):
+        verify(release)
+
+
 def test_dbt_audits_against_the_integrated_candidate(v2_release):
     from ingest.v2.relational import MODELS, TEMPLATES, selection_stages
 
@@ -454,7 +575,8 @@ def test_later_complete_observation_beats_an_older_complete_pair(stage_db):
     facts.product = "ods/ets"
     facts.edition = edition(stage_db, "ods/ets")
     for code, rows in {
-        "SITE1": (("ALPHA CLINIC", "TN24 0LZ", "2020-01-01"), ("BETA CLINIC", "TN24 0LZ", "2026-06-01")),
+        "SITE1": (("OLDER CLINIC", "TN24 0LZ", "2020-01-01"), ("BETA CLINIC", "TN24 0LZ", "2026-06-01"),
+                  ("TIED CLINIC", "TN24 0LZ", "2026-06-01"), ("UNDATED CLINIC", "TN24 0LZ", None)),
         "SITE2": (("SAME CLINIC", "SW1A 1AA", "2020-01-01"), ("SAME CLINIC", "TN24 0LZ", "2026-06-01")),
         "SITE3": (("UNDATED CLINIC", "SW1A 1AA", None), ("DATED CLINIC", "TN24 0LZ", "2026-06-01")),
     }.items():
@@ -467,14 +589,14 @@ def test_later_complete_observation_beats_an_older_complete_pair(stage_db):
     resolve(stage_db)
     selected = {code: (label, pc, conflict) for code, label, pc, conflict in stage_db.execute(
         "select code, label, pc, observation_conflict from selected where code in ('SITE1','SITE2')").fetchall()}
-    assert selected["SITE1"] == ("BETA CLINIC", "TN240LZ", False)
+    assert selected["SITE1"] == ("BETA CLINIC", "TN240LZ", True)
     assert selected["SITE2"] == ("SAME CLINIC", "TN240LZ", False)
     project(stage_db, DATE, {"requests": []})
     interfaces(stage_db, "historical-test-build")
     assert stage_db.execute("""select term_text, current_eligible, is_historical from reference_term t
         join source_record r on r.source_record_id=t.source_record_id
         where term_kind='name' and r.canonical_identifier='SITE1' order by term_text""").fetchall() == [
-        ("ALPHA CLINIC", False, True), ("BETA CLINIC", True, False),
+        ("BETA CLINIC", True, False), ("OLDER CLINIC", False, True),
     ]
     assert not stage_db.execute("""select 1 from reference_term t join source_record r using(source_record_id)
         where r.canonical_identifier='SITE3' and is_historical""").fetchall()
