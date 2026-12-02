@@ -118,24 +118,45 @@ def organisations(db,w,enable_address):
                 decision(w,"organisation_identity_link",a,b,None,"withheld","incompatible_grain",CONFLICT_RULE,claims)
     if enable_address:
         pairs=defaultdict(dict)
-        for r in rows(db,"""select p.*,a.address_role,a.address_line_1,a.address_line_2,a.address_line_3,a.town
-                  from profiles p join source_address a on p.aid=a.source_address_id
-                  where kind='organisation' and state='active' and norm is not null and pc is not null
-                  and a.address_line_1 is not null and a.town is not null
-                  and a.address_role in ('provider_registered','provider_contact') order by rid,nid,aid"""):
+        current_observations = defaultdict(set)
+        current_addresses = defaultdict(set)
+        pair_observations = defaultdict(set)
+        for r in rows(db,"""select p.*,a.address_line_1,a.address_line_2,a.address_line_3,a.town
+                  from organisation_observations p join organisation_profiles chosen using (rid,product)
+                  left join source_address a on p.aid=a.source_address_id
+                  where p.state='active' order by p.rid,p.nid,p.aid"""):
+            rid = r["rid"]
+            current_observations[rid].add(r["oid"])
+            if r["aid"]:
+                current_addresses[rid, r["oid"]].add(r["aid"])
             role=grain(org[r["rid"]])
-            if role=="unknown":
+            if role=="unknown" or not all(r[k] for k in ("norm", "pc", "address_line_1", "town")):
                 continue
             street=[normalise(r[k]) for k in ("address_line_1","address_line_2","address_line_3")]
             town=normalise(r["town"])
             if not any(street) or not town:
                 continue
             token=tuple([role,r["norm"],r["pc"],r["address_role"],*street,town])
-            pairs[token].setdefault(r["rid"],r)
-        for match in pairs.values():
-            for a,b in combinations(match,2):
-                propose(1,a,b,"exact_name_address",[(s,role,t,match[e][k]) for s,e in (("left",a),("right",b))
-                       for role,t,k in (("chosen_name","source_name","nid"),("chosen_address","source_address","aid"))])
+            pairs[token].setdefault(rid,r)
+            pair_observations[token, rid].add(r["oid"])
+        for token, candidates in pairs.items():
+            for a, b in combinations(candidates, 2):
+                endpoints = (("left", a), ("right", b))
+                claims = [(side, role, table, candidates[rid][field]) for side, rid in endpoints
+                          for role, table, field in (("chosen_name", "source_name", "nid"),
+                                                     ("chosen_address", "source_address", "aid"))]
+                # Tied or undated observations must agree on the specific pair.
+                unresolved = [(side, rid) for side, rid in endpoints
+                              if pair_observations[token, rid] != current_observations[rid]]
+                if unresolved:
+                    for side, rid in unresolved:
+                        for oid in current_observations[rid] - pair_observations[token, rid]:
+                            claims.append((side, "conflicting_claim", "source_observation", oid))
+                            claims.extend((side, "conflicting_claim", "source_address", aid)
+                                          for aid in current_addresses[rid, oid])
+                    decision(w, "organisation_identity_link", a, b, None, "ambiguous", "ambiguous_target", ORG_RULE, claims)
+                else:
+                    propose(1, a, b, "exact_name_address", claims)
     basis={}
     seen=set()
     verified=set()

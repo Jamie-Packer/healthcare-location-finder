@@ -78,6 +78,9 @@ CSS = f"""
     overflow: hidden;
 }}
 
+/* The main Download menu exports the full filtered scope across pages. */
+[class*="st-key-locations-"] button[aria-label="Download as CSV"] {{ display: none; }}
+
 .field-label {{
     display: flex;
     align-items: center;

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from ingest.download import http_session, land_spec, sha256_file
 from ingest.registry import SPECS
 from . import bridge
-from .github import GitHub
+from .github import BridgeCacheUnavailable, GitHub
 from .intake import acquire, cached_inputs
 from .package import write_json
 from .products import projection_path
@@ -108,7 +108,7 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
         return identifier
 
 
-def prepare_bridge(api, branch, out):
+def prepare_bridge(api, branch, out, *, allow_reseed=False):
     instant = datetime.now(timezone.utc)
     bridge.require_window(instant)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +117,8 @@ def prepare_bridge(api, branch, out):
         spec = next(s for s in SPECS if s.key=="ods/wlhbsite.csv")
         land_spec(session,spec,refresh=True,today=instant.date(),raw=root)
         codes = bridge.universe(root,evaluation=instant.date())
-        path = api.bridge_cache(codes,branch,root/"ord-artifact.json")
+        path = api.bridge_cache(codes, branch, root/"ord-artifact.json", carry_forward=True,
+                                allow_reseed=allow_reseed)
         prior = bridge.load(path,codes,branch=branch) if path else {}
         entries = bridge.sweep(codes,prior,bridge.fetcher())
         bridge.write_artifact(out,codes,entries,branch=branch)
@@ -132,6 +133,8 @@ def main():
     parser.add_argument("--branch",default=os.getenv("PUBLISHER_BRANCH","main"))
     parser.add_argument("--bridge",action="store_true",default=os.getenv("ORD_BRIDGE_ENABLED")=="true")
     parser.add_argument("--force",action="store_true")
+    parser.add_argument("--reseed-bridge",action="store_true",default=os.getenv("ORD_RESEED") == "true",
+                        help="Start the ORD ledger over only when no prior artifact verifies")
     args = parser.parse_args()
     repo = os.getenv("GITHUB_REPOSITORY") or repository()
     if repo != repository():
@@ -140,7 +143,7 @@ def main():
     api = GitHub(repo,os.getenv("GH_TOKEN"))
     try:
         if args.command=="bridge":
-            prepare_bridge(api,args.branch,args.out)
+            prepare_bridge(api,args.branch,args.out,allow_reseed=args.reseed_bridge)
         else:
             value = refresh(api,args.out,args.report,branch=args.branch,bridge_enabled=args.bridge,force=args.force)
             print(f"Prepared {value}" if value else "Compatible outputs remain current.")
@@ -148,7 +151,8 @@ def main():
         write_json(args.report,{"action":"fail","failure_type":type(exc).__name__})
         # A download URL or server response might contain credentials. The
         # acquisition ledger reports the failing product and typed outcome.
-        if isinstance(exc,ValueError) and str(exc).startswith("Required products unavailable: "):
+        if isinstance(exc, BridgeCacheUnavailable) or (
+                isinstance(exc, ValueError) and str(exc).startswith("Required products unavailable: ")):
             raise SystemExit(str(exc)) from None
         raise SystemExit(f"Reference refresh failed ({type(exc).__name__}).") from None
 

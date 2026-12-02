@@ -7,7 +7,7 @@ import zipfile
 import pytest
 
 from ingest.channel import digest, release_tag
-from ingest.v2 import bridge, promote
+from ingest.v2 import bridge, promote, refresh
 from ingest.v2.github import GitHub
 from ingest.v2 import intake
 from ingest.v2.publisher import preflight
@@ -81,8 +81,35 @@ def test_cross_run_artifact_binding_rejects_wrong_branch_workflow_commit_and_age
         bridge.write_artifact(path,[code],{code:manifest},branch="main")
     monkeypatch.setattr(api,"request",request)
     monkeypatch.setattr(api,"download_bridge",download)
-    assert api.bridge_cache([code],"main",output)==output
+    assert api.bridge_cache([code],"main",output,carry_forward=True)==output
     assert json.loads(output.read_text())["manifest"]["run"]=="4"
+
+
+def test_cache_writer_distinguishes_bootstrap_from_unreadable_history(tmp_path, monkeypatch):
+    api = GitHub("example/reference", None)
+    output = tmp_path / "ord-artifact.json"
+    previous = []
+    monkeypatch.setattr(api, "bridge_runs", lambda *args, **kwargs: iter(previous))
+    monkeypatch.setattr(api, "request", lambda *args, **kwargs: {"artifacts": [{
+        "id": 1, "name": "reference-v2-ord-cache", "expired": False,
+        "expires_at": "2099-01-01T00:00:00+00:00", "workflow_run": {"id": 1},
+    }]})
+    # Use the actual artifact checks. This artifact has no digest and is rejected.
+    monkeypatch.setattr(bridge, "require_window", lambda _: None)
+    monkeypatch.setattr(bridge, "universe", lambda *args, **kwargs: ["W001"])
+    monkeypatch.setattr(bridge, "fetcher", lambda: lambda code, deadline: None)
+    monkeypatch.setattr(refresh, "land_spec", lambda *args, **kwargs: None)
+
+    refresh.prepare_bridge(api, "main", output)
+    before = output.read_bytes()
+    previous.append({"id": 1})
+    assert api.bridge_cache(["W001"], "main", tmp_path / "monday.json") is None
+    with pytest.raises(ValueError, match="no artifact verified"):
+        refresh.prepare_bridge(api, "main", output)
+    assert output.read_bytes() == before
+
+    refresh.prepare_bridge(api, "main", output, allow_reseed=True)
+    assert bridge.load(output, ["W001"])["W001"]["lookup_outcome"] == "not_attempted"
 
 
 def test_bridge_download_verifies_bytes_and_zip_inventory(tmp_path, monkeypatch):

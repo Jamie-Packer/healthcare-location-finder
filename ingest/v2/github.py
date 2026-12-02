@@ -17,6 +17,10 @@ BRIDGE_WORKFLOW = "ods_bridge_cache.yml"
 BRIDGE_ARTIFACT = "reference-v2-ord-cache"
 
 
+class BridgeCacheUnavailable(ValueError):
+    """The cache writer cannot establish a safe carry-forward baseline."""
+
+
 class GitHub:
     def __init__(self, repo, token):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
@@ -95,9 +99,11 @@ class GitHub:
         return self.request("PATCH", f"/releases/{release['id']}",
                             json={"draft": False, "make_latest": "false"})
 
-    def bridge_runs(self, branch):
+    def bridge_runs(self, branch, *, require_workflow=False):
         workflow = self.request("GET", f"/actions/workflows/{BRIDGE_WORKFLOW}", missing=True)
         if not workflow or workflow["path"] != f".github/workflows/{BRIDGE_WORKFLOW}":
+            if require_workflow:
+                raise BridgeCacheUnavailable("Cannot verify the prior ORD cache workflow")
             return
         workflow_id = int(workflow["id"])
         data = self.request("GET", f"/actions/workflows/{workflow_id}/runs",
@@ -109,10 +115,12 @@ class GitHub:
                     and run["path"] == workflow["path"]):
                 yield run
 
-    def bridge_cache(self, codes, branch, output):
+    def bridge_cache(self, codes, branch, output, *, carry_forward=False, allow_reseed=False):
         from .bridge import load
 
-        for run in self.bridge_runs(branch):
+        prior_run = False
+        for run in self.bridge_runs(branch, require_workflow=carry_forward):
+            prior_run = True
             entries = self.request("GET", f"/actions/runs/{int(run['id'])}/artifacts",
                                    params={"name": BRIDGE_ARTIFACT, "per_page": 100})["artifacts"]
             for item in entries:
@@ -126,6 +134,10 @@ class GitHub:
                     return output
                 except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, requests.RequestException):
                     output.unlink(missing_ok=True)
+        if carry_forward and prior_run:
+            if not allow_reseed:
+                raise BridgeCacheUnavailable("Prior ORD cache runs exist but no artifact verified")
+            print("Explicit ORD reseed: no prior cache artifact verified.", flush=True)
         return None
 
     def download_bridge(self, item, output):

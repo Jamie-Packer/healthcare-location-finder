@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 10 * * 5"
   workflow_dispatch:
+    inputs:
+      reseed:
+        description: Reinitialise the ledger if every prior artifact is unusable
+        type: boolean
+        default: false
 
 concurrency:
   group: reference-v2-ord-cache
@@ -35,6 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
+          ORD_RESEED: ${{ github.event_name == 'workflow_dispatch' && inputs.reseed }}
         run: python -m ingest.v2.refresh bridge --out data/build/ord-artifact.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

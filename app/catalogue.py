@@ -54,7 +54,7 @@ def available_facets(filters, facets):
     return " union all ".join(queries), params
 
 
-def find(catalogue, text, facets):
+def find(catalogue, text, facets, *, include_locations=True):
     value = normalise(text)
     if not value:
         return []
@@ -85,12 +85,14 @@ def find(catalogue, text, facets):
                            null, e.location_group_id, e.location_group_count, null, true
                     from member_hits m join search_entity e using(location_group_id)
                     join location_group_export s using(location_group_id)
+                    where ?
                  )
             select entity_id, entity_type, display_name, code, location_group_id, location_group_count,
                    organisation_name_group_key, member_match
             from matching order by (norm(display_name) = ?) desc, display_name, entity_type, entity_id
             limit 50
-        """, [*params, *base_params, value, value, value.replace(" ", ""), restricted, value]).fetchall()
+        """, [*params, *base_params, value, value, value.replace(" ", ""), restricted,
+              include_locations, value]).fetchall()
 
 
 def same_name(catalogue, key, facets):
@@ -180,6 +182,32 @@ def other_names(catalogue, text):
             from group_member_detail d join location_group_export g using(reference_build_id,location_group_id)
             where d.detail_kind='name' and not d.current_eligible and contains(norm(d.value_text), ?)
             order by d.value_text, d.location_group_id, d.evidence_id limit 100""", [value]).df()
+
+
+def date_conflicts(catalogue, text):
+    value = normalise(text)
+    if not value:
+        return None
+    with query(catalogue, "source_attribute", "source_observation", "source_name", "source_address",
+               "source_record", "source_edition", "source_identifier") as db:
+        return db.execute("""select label.name_text as location, r.native_identifier as source_code,
+                e.source_product_id as source, o.native_status as supplied_status,
+                'Status and dates disagree' as issue,
+                o.legal_end_date, o.operational_end_date, o.registration_end_date, o.source_observation_id
+            from source_attribute a join source_observation o using(source_observation_id)
+            join source_record r using(source_record_id) join source_edition e using(source_edition_id)
+            left join lateral (select n.name_text from source_name n where n.source_observation_id=o.source_observation_id
+                order by (n.name_kind='primary') desc, n.ordinal, n.source_name_id limit 1) label on true
+            where a.attribute_key='observation_date_issue' and a.value_text='status_date_conflict'
+              and o.record_state='unknown' and o.record_kind in ('site','service','practice','service_base')
+              and (exists (select 1 from source_name n where n.source_observation_id=o.source_observation_id
+                          and contains(n.name_normalised, ?))
+                   or exists (select 1 from source_identifier i where i.source_observation_id=o.source_observation_id
+                          and (contains(upper(i.identifier_value), ?) or i.identifier_canonical=?))
+                   or exists (select 1 from source_address p where p.source_observation_id=o.source_observation_id
+                          and (p.postcode_compact=? or contains(norm(p.address_line_1), ?))))
+            order by location, source_code, o.source_observation_id limit 100""",
+            [value, text.strip().upper(), text.strip().upper(), postcode(text), value]).df()
 
 
 def excel(db, summary, detail_sql, metadata):

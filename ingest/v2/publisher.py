@@ -131,7 +131,8 @@ def main():
     p.add_argument("--previous",type=Path,help="Verified prior compatible release directory")
     p.add_argument("--v1",type=Path,help="Pinned v1 migration bundle and cache directory")
     p.add_argument("--bridge",type=Path)
-    p.add_argument("--org-name-address",action="store_true",help="Evaluate the optional provider address comparison")
+    p.add_argument("--org-name-address",action="store_true",
+                   help="Evaluate guarded name/address conformance using retained public office evidence")
     a=p.parse_args()
     raw=a.raw or ROOT/("dbt/fixtures" if a.fixtures else "data/raw")
     prefix = "fixture-v2-" if a.fixtures else "candidate-v2-"

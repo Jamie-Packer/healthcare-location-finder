@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 238" role="img" aria-labelledby="relationship-title relationship-description" style="width:100%;max-width:680px;height:auto;display:block;margin:1rem auto">
+  <title id="relationship-title">How locations and organisations relate</title>
+  <desc id="relationship-description">A location can have many source records. Each source record can support links to organisations. A location can link to several organisations, and an organisation can link to several locations.</desc>
+  <rect width="680" height="238" rx="14" fill="#211e1a"/>
+  <g fill="#302a23" stroke="#806943" stroke-width="1.5">
+    <rect x="49" y="24" width="218" height="54" rx="9"/>
+    <rect x="49" y="159" width="218" height="54" rx="9"/>
+    <rect x="563" y="29" width="105" height="44" rx="9"/>
+    <rect x="563" y="164" width="105" height="44" rx="9"/>
+    <rect x="340" y="94" width="151" height="49" rx="9" fill="#3b3021" stroke="#d4a24c"/>
+  </g>
+  <g fill="none" stroke="#b9a17b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M267 51H297L340 110 M267 186H297L340 128 M491 110L533 51H563 M491 128L533 186H563"/>
+  </g>
+  <g fill="#ece6da" font-family="Inter, system-ui, sans-serif" text-anchor="middle">
+    <text x="158" y="47" font-size="17" font-weight="600">Location A</text>
+    <text x="158" y="66" font-size="14">Records from several sources</text>
+    <text x="158" y="182" font-size="17" font-weight="600">Location B</text>
+    <text x="158" y="201" font-size="14">Records from several sources</text>
+    <text x="415.5" y="115" font-size="17" font-weight="600">Recorded links</text>
+    <text x="415.5" y="133" font-size="14">Role and source</text>
+    <text x="615" y="47" font-size="14" font-weight="600">Organisation</text>
+    <text x="615" y="64" font-size="14">1</text>
+    <text x="615" y="182" font-size="14" font-weight="600">Organisation</text>
+    <text x="615" y="199" font-size="14">2</text>
+  </g>
+</svg>

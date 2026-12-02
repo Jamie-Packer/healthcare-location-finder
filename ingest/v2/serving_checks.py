@@ -3,7 +3,7 @@
 from .checks import reject
 from .filters import index_query
 from .schema import ASSETS, MATCH_INPUT_FIELDS, SQL_TYPES, TERM_EXACT_FIELDS, columns
-from .serving import HISTORICAL_OBSERVATIONS
+from .serving import HISTORICAL_OBSERVATIONS, repeated_current_name
 from .storage import literal
 
 
@@ -54,6 +54,10 @@ def verify_terms(db):
           or t.term_kind not in ('name','identifier','postcode','address','geography')
           or t.evidence_scope not in ('member_record','group_only','organisation_only','postcode','address','geography')
           or t.match_input_fingerprint_scheme<>'match-input-1'""")
+    reject(db, "historical name repeats current name", f"""select 1 from reference_term t
+        join source_name n on n.source_name_id=t.claim_id
+        join location_record l on l.source_record_id=t.source_record_id
+        where t.is_historical and t.term_kind='name' and {repeated_current_name('n')}""")
     semantic_args = ",".join(
         f"lower(t.{n}::varchar)" if n in ("current_eligible", "is_historical")
         else "semantic_role" if n == "semantic_role" else f"t.{n}" for n in MATCH_INPUT_FIELDS

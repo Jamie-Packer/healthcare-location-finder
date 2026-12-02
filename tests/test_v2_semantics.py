@@ -61,6 +61,41 @@ def test_guarded_components_require_coherent_addresses_and_company_identity(stag
     validate(stage_db)
 
 
+def test_optional_address_rule_only_matches_agreed_current_offices(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "cqc/locations"
+    facts.edition = edition(stage_db, facts.product)
+    offices = {
+        "AUTH-A": (("1 Old Street", "2020-01-01"), ("9 New Street", "2026-06-01")),
+        "AUTH-B": (("1 Old Street", "2026-01-01"),),
+        "AUTH-C": (("9 New Street", "2026-01-01"),),
+        "AUTH-D": (("9 New Street", "2026-06-01"), ("3 Other Street", None)),
+    }
+    for code, addresses in offices.items():
+        rid = facts.record("cqc_provider", code)
+        for address, updated in addresses:
+            facts.locator = f"{code}:{address}"
+            facts.observe(rid, "cqc_provider", dict(code=code, provider_name="Shared Authority",
+                          provider_ownership="Local Authority", address_1=address, town="Ashford", postcode="TN24 0LZ",
+                          updated=updated), "code", "organisation", "embedded_endpoint")
+    writer.flush()
+    resolve(stage_db, enable_address=True)
+    orgs = dict(stage_db.execute("""select r.native_identifier, m.organisation_id
+        from source_record r join organisation_record m using(source_record_id)
+        where starts_with(r.native_identifier, 'AUTH-')""").fetchall())
+    assert orgs["AUTH-A"] == orgs["AUTH-C"]
+    assert len(set(orgs.values())) == 3
+    assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
+        join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
+        where d.reason_code='exact_name_address' and d.decision_outcome='accepted'""").fetchall() == [("9 New Street",)]
+    assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
+        join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
+        where d.decision_outcome='ambiguous' and e.evidence_role='conflicting_claim'""").fetchall() == [("3 Other Street",)]
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)
+
+
 @pytest.mark.parametrize("ods_company", [None, "22345678"])
 def test_legacy_nhs_crosswalk_checks_company_conflicts_and_supports_the_site(stage_db, ods_company):
     writer = Writer(stage_db)
@@ -461,7 +496,9 @@ def test_same_group_key_with_disjoint_members_reports_scope_change(stage_db):
     assert details[change_id] == {"reasons": ["membership_changed"], "previous_members": ["prior-member"], "members": [member]}
 
 
-def test_current_observation_policy_and_complete_pair_preference(stage_db):
+def test_current_observation_policy_and_complete_pair_preference(stage_db, tmp_path):
+    from app.catalogue import date_conflicts
+
     writer = Writer(stage_db)
     facts = Facts(writer, DATE)
     facts.product = "ods/ets"
@@ -470,7 +507,7 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db):
         ("DATE1", {"valid_to": "2020-01-01", "status": "ACTIVE"}, "active"),
         ("DATE2", {"legal_end": "31/13/2020", "status": "ACTIVE"}, "unknown"),
         ("DATE3", {"legal_start": "2027-01-01", "status": "ACTIVE"}, "unknown"),
-        ("DATE4", {"legal_end": "2020-01-01", "status": "ACTIVE"}, "unknown"),
+        ("DATE4", {"name": "Conflicted Clinic", "legal_end": "2020-01-01", "status": "ACTIVE"}, "unknown"),
         ("DATE5", {"legal_end": "2020-01-01"}, "inactive"),
         ("DATE1", {"name": "New incomplete", "postcode": "", "updated": "2026-11-01"}, "active"),
     )
@@ -491,6 +528,18 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db):
     assert set(stage_db.execute("""select value_text from source_attribute where attribute_key='observation_date_issue'""").fetchall()) == {
         ("unparseable_applicable_date",), ("status_date_conflict",), ("not_yet_effective",)
     }
+    for table in ("source_attribute", "source_observation", "source_name", "source_address", "source_record",
+                  "source_edition", "source_identifier"):
+        stage_db.execute(f"copy {table} to {literal(tmp_path / (table + '.parquet'))} (format parquet)")
+
+    class Catalogue:
+        def asset(self, table):
+            return tmp_path / (table + ".parquet")
+
+    for term in ("Conflicted Clinic", "DATE4", "TN240LZ"):
+        hit, = date_conflicts(Catalogue(), term).itertuples(index=False)
+        assert (hit.source_code, hit.issue, hit.supplied_status) == ("DATE4", "Status and dates disagree", "ACTIVE")
+    assert date_conflicts(Catalogue(), "DATE5").empty
 
 
 def test_freshness_and_postcode_syntax_are_separate_from_area_lookup(stage_db):
@@ -650,6 +699,9 @@ def test_later_complete_observation_beats_an_older_complete_pair(stage_db, tmp_p
         where term_kind='name' and r.canonical_identifier='SITE1' order by term_text""").fetchall() == [
         ("ALPHA CLINIC", False, True), ("BETA CLINIC", True, False),
     ]
+    assert stage_db.execute("""select term_kind, term_text from reference_term t
+        join source_record r using(source_record_id) where r.canonical_identifier='SITE2' and is_historical
+        and term_kind in ('name', 'postcode')""").fetchall() == [("postcode", "SW1A 1AA")]
     assert stage_db.execute("""select d.value_text from group_member_detail d join source_record r using(source_record_id)
         where r.canonical_identifier='SITE1' and d.detail_kind='name' and not d.current_eligible
         order by d.value_text""").fetchall() == [("TIED CLINIC",), ("UNDATED CLINIC",)]

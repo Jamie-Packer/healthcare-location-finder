@@ -23,6 +23,12 @@ HISTORICAL_OBSERVATIONS = """
 """
 
 
+def repeated_current_name(name):
+    return f"""exists (select 1 from source_name chosen
+        where chosen.source_observation_id=l.selected_observation_id
+        and coalesce(chosen.name_normalised,chosen.name_text)=coalesce({name}.name_normalised,{name}.name_text))"""
+
+
 def interfaces(db, build):
     bid=literal(build)
     db.execute("""create view term_paths as
@@ -69,6 +75,7 @@ def interfaces(db, build):
             ("source_address","address","address_line_1","norm(n.address_line_1)","null","address_role"),
             ("source_address","postcode","postcode","n.postcode_compact","null","address_role")):
         pk=table+"_id"
+        name_filter = f"and not {repeated_current_name('n')}" if kind == "name" else ""
         history.append(f"""select '{kind}',case when '{kind}' in ('postcode','address') then '{kind}'
             when o.record_kind='organisation' then 'organisation_only' else 'member_record' end,
             e.entity_id,l.location_group_id,m.organisation_id,
@@ -79,7 +86,7 @@ def interfaces(db, build):
             join source_observation o using(source_observation_id) left join location_record l using(source_record_id)
             left join organisation_record m using(source_record_id)
             left join search_entity e on e.entity_id=coalesce('location:'||l.location_group_id,'org:'||m.organisation_id)
-            where n.{field} is not null""")
+            where n.{field} is not null {name_filter}""")
     def key_args(fields):
         return ",".join(f"lower({c}::varchar)" if c in ("current_eligible","is_historical") else c for c in fields)
     db.execute(f"""create view reference_term as with historical_observations as ({HISTORICAL_OBSERVATIONS})
@@ -103,8 +110,7 @@ def interfaces(db, build):
         and coalesce(o.native_class_code,'') not like '%RO31%'
         and o.source_observation_id<>l.selected_observation_id
         and not exists (select 1 from history h where h.source_observation_id=o.source_observation_id)
-        and not exists (select 1 from source_name chosen where chosen.source_observation_id=l.selected_observation_id
-                        and coalesce(chosen.name_normalised,chosen.name_text)=coalesce(n.name_normalised,n.name_text))
+        and not {repeated_current_name('n')}
         union all select {bid},l.location_group_id,l.source_record_id,l.selected_observation_id,'identifier','source_identifier',
         i.source_identifier_id,i.identifier_role,i.identifier_value,i.identifier_system,null,null,true,null
         from location_record l join source_identifier i on i.source_observation_id=l.selected_observation_id

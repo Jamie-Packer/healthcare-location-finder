@@ -1,13 +1,3 @@
-with dated as (
-    select *, coalesce(source_updated_date, effective_date) as comparable_date,
-        max(coalesce(source_updated_date, effective_date)) filter (where state = 'active')
-            over (partition by rid, product) as latest_comparable_date
-    from {{ ref('profiles') }}
-    where kind = 'organisation'
-), eligible as (
-    select * from dated
-    where state <> 'active' or comparable_date is null or comparable_date = latest_comparable_date
-)
 select
     r.source_record_id as rid,
     r.record_namespace as ns,
@@ -27,7 +17,7 @@ select
     ) as provider_ownership
 from {{ source('facts','source_record') }} r
 join {{ ref('organisation_universe') }} u using (source_record_id)
-left join eligible p on p.rid = r.source_record_id
+left join {{ ref('organisation_observations') }} p on p.rid = r.source_record_id
 qualify row_number() over (
     partition by r.source_record_id
     order by case when p.state = 'active' then 0 else 1 end,

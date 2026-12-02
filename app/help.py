@@ -1,94 +1,120 @@
-"""Public guide to the current location catalogue."""
+"""Guide to searching, downloading and understanding the public catalogue."""
 
 from pathlib import Path
 
 import streamlit as st
-from streamlit.components.v1 import html
 
-from app.data import ReleaseUnavailable, currency, ensure_data
+from app import catalogue as reader
+from app.data import ReleaseUnavailable, STALE_CACHE_WARNING, currency, ensure_data
 from ingest.contract import attribution_markdown
+from ingest.v2.release_io import READ_ERRORS
 
 st.title("Full guide")
 if st.session_state.get("navigation_ready"):
-    st.page_link("search.py", label="Back to search")
+    st.page_link("search.py", label="Back to search", icon=":material/arrow_back:")
 
-st.header("How to use the search")
+st.header("Find and download locations")
 st.markdown("""
-1. Narrow the table by country and service category. Leave a filter empty to include every value in that facet.
-2. Search for a name, area, postcode or code and apply matching entries. Choices within a facet are alternatives.
-3. Inspect a suggested group to see its records and the evidence that satisfied your filters.
-4. Prepare a group CSV or Excel workbook. Select **Include member evidence** to add the member table for smaller extracts.
+1. **Browse or search.** Choose a country, or leave **United Kingdom** selected. Use the service buttons
+   to find hospitals, GP practices, care homes or other services. Try searching for **Cardiff**,
+   **NHS Lothian**, a postcode, a clinic name or a register code.
+2. **Choose a place if you need to narrow the search.** The suggestions can include an organisation,
+   a postcode or an area such as a council or health board. Type a postcode to see the locations at that postcode.
+3. **See the source records.** Select a table row, then open **Source records** below the table to see
+   the names, codes, addresses and organisation links that the registers supplied.
+4. **Download.** Open **Download** and prepare a CSV, with optional source records and Excel.
+   The download covers all matching locations across the result pages. With a row selected you can choose
+   **Selected location only**.
 """)
 
-st.header("What you can find")
+st.header("What a location represents")
 st.markdown("""
-Current source records form suggested groups. Where a source explicitly links records at compatible grain, the records
-form one identifier-linked unit. Units with the same normalised primary name and full postcode share a suggested group.
-An incomplete pair leaves a source-anchored entry. Alternative names and codes can find individual group members.
+One row shows a location as it appears in this edition of the catalogue. Several registers can describe
+the same place. We bring their records together when they have a compatible shared identifier or the
+same standardised name and full postcode. You can check the underlying records when you need to
+distinguish services registered at the same premises.
 
-**How the records relate**
+A location can have links to several organisations. One organisation can link to many locations.
+Each link carries the role reported by its source. For example, the organisation that runs a service
+can differ from the one that commissions it. A health area can describe where the service is located.
 """)
-html((Path(__file__).parent / "assets" / "relationships.html").read_text(encoding="utf-8"), height=370)
-
+st.image(Path(__file__).parent / "assets" / "relationships.svg", width=680)
 st.markdown("""
-- **Source observation** records a publisher's supplied name, identifier, address, classification and dates.
-- **Suggested group** collects current records for convenient selection. Group membership and relationships can vary by build.
-- **Organisation association** describes a publisher's assertion about a member. The recorded role and source qualify its extent.
-- **Postcode and area** come from member addresses, a source area field or the declared country of a product.
-  Terminology and areas follow the supplying register or postcode lookup edition. Unitary areas can appear as local authorities.
-- **Acquired history** is searched separately. It includes inactive observations and observations from the same product with a date strictly older than the selected member observation. Coverage depends on the editions acquired.
-- **Other acquired names** include distinct names from unselected active observations, such as an undated register row or an ORD profile. Member evidence shows the source product and claim. The main search uses names from selected member observations.
-
-Service and geography filters must agree on a contributing record. Compatible address evidence is required when filters
-depend on an address. The summary keeps the group's representative display details. Inspect the filter witnesses to
-see which records qualified. Search suggestions can use any compatible address. Member evidence shows the geography
-type and basis. Use **Show other records at the selected postcodes** to discover nearby catalogue entries.
-
-For RQIA independent hospitals, the broad Hospital category uses the registered service name. The separate dental-treatment category appears under Other.
+When you combine filters, a single source record must support them together. A row with a hospital
+at one address and a clinic at another only qualifies for **Hospital** plus a postcode if the hospital
+record supports that postcode. **Source records** shows which records matched.
 """)
 
-st.header("How current the data is")
+st.header("Coverage and limits")
+st.markdown("""
+| Area | What the catalogue includes |
+| --- | --- |
+| England | NHS and independent sector records from NHS England ODS, plus locations registered with the Care Quality Commission (CQC). |
+| Wales | NHS health board sites and GP practices from ODS, plus adult care services from Care Inspectorate Wales. |
+| Scotland | NHS hospitals and GP practices from Public Health Scotland, plus regulated adult services from the Care Inspectorate. |
+| Northern Ireland | GP practices from ODS, regulated services from RQIA and a maintained HSC hospital list. |
+| Geography | Office for National Statistics postcode and area lookups, plus area information from the source registers where available. |
+
+Coverage varies by register. In particular, the catalogue does not have a comprehensive register of
+independent hospitals and clinics in Wales and Scotland, Welsh GP branch surgeries or the Northern Ireland
+community estate. The maintained HSC hospital list has its own review date. Home care addresses are
+typically service offices or bases. Independent dental-treatment sites registered under RQIA appear under **Other**.
+
+Area filters can follow a record's postcode or a published register area. In England, the county of Kent
+and the Kent and Medway health area cover different places. Source records show which area was used.
+""")
+
+st.header("Source dates and older records")
+st.markdown("""
+The catalogue is usually rebuilt on Mondays. Each register has its own publication schedule.
+The evaluation date tells you when the build assessed the records. Earlier editions cover only what
+the catalogue has acquired. A registration may end when a service moves or changes provider.
+""")
 try:
     catalogue = ensure_data()
 except ReleaseUnavailable:
-    st.write("The catalogue is currently unavailable.")
-    year = None
+    st.info("The catalogue is currently unavailable.")
+    catalogue = None
 else:
-    st.write(currency(catalogue))
-    year = int(catalogue.manifest["built_at"][:4])
-    sources = catalogue.manifest["sources"]
-    st.dataframe([{"Product": p["product"], "Coverage": p["state"], "Rows": p["rows"],
-                   "Publisher date": p.get("published_date"), "Last checked": p.get("checked_at")}
-                  for p in sources], hide_index=True)
-st.write("The scheduled core refresh starts on Mondays at 04:00 UTC. The evaluation date records the build's view of currency.")
+    if catalogue.stale:
+        st.warning(STALE_CACHE_WARNING)
+    with st.expander("Register dates and coverage"):
+        st.write(currency(catalogue))
+        st.dataframe([{"Register": p["product"], "Coverage": p["state"], "Rows": p["rows"],
+                       "Publisher date": p.get("published_date"), "Last checked": p.get("checked_at")}
+                      for p in catalogue.manifest["sources"]], hide_index=True)
+    with st.expander("Look up older or uncertain records"):
+        lookups = {
+            "Older records": (reader.historical, "Search inactive records or older names, codes and addresses."),
+            "Other recorded names": (reader.other_names, "Search names supplied by a different observation of a current record."),
+            "Status and dates disagree": (reader.date_conflicts, "Search records with an active status and an end date that has passed."),
+        }
+        kind = st.radio("Records to search", list(lookups))
+        lookup, description = lookups[kind]
+        st.caption(description)
+        term = st.text_input("Search source evidence", max_chars=160).strip()
+        if term:
+            try:
+                matches = lookup(catalogue, term)
+                if matches is None or matches.empty:
+                    st.info("No matching records found.")
+                else:
+                    st.dataframe(matches, hide_index=True)
+            except READ_ERRORS:
+                st.error("The source evidence could not be verified or loaded.")
 
-st.header("Sources and licence")
+st.header("Download fields and licence")
 st.markdown("""
-| Coverage | Sources |
-|---|---|
-| England | NHS England ODS and Care Quality Commission |
-| Wales | NHS England ODS and Care Inspectorate Wales |
-| Scotland | Public Health Scotland and the Care Inspectorate |
-| Northern Ireland | NHS England ODS, RQIA and the maintained HSC hospital list |
-| Geography | Office for National Statistics postcode and area lookups |
-""")
-if year:
-    st.markdown(attribution_markdown(year))
-st.write("The application is available under the MIT licence. Source attribution accompanies each release.")
+- The locations file shows the representative name and address, service types, associated organisations
+  and codes. The optional source records file preserves the original claims and their evidence IDs.
+- Join the files using **reference_build_id** and **location_group_id** together. The selection metadata
+  records the build and filters. Import register codes as text to keep leading zeroes.
+- **match_string** is a combined search aid made from names, associated organisations, postcodes and codes.
+  The **member_set_fingerprint** lets you compare which source records contribute to a row.
+- Excel supports up to 200,000 total data rows. A separate source records CSV supports up to 200,000 rows.
+  Use the filters to narrow a larger download.
 
-st.header("Columns and downloads")
-st.markdown("""
-| Fields | Meaning |
-|---|---|
-| reference_build_id, location_group_id | Use both to join group and detail exports. |
-| Display name, address, town and postcode | The representative name and address of the suggested group. |
-| Member and unit counts | The number of contributing source records and identifier-linked units. |
-| Countries, categories, organisations, qualified identifiers and geographies | Readable lists. Organisation labels include their roles and geography labels include their basis. |
-| member_set_fingerprint | A comparison of the exact set of contributing source IDs. |
-| match_string | Broad group keyword assistance from names, aliases, current associated organisations, postcodes and qualified codes. |
-| Evidence table, evidence ID, member and observation | The original claim path for a detail row. Filter witnesses show the evidence used by the selection. |
-
-Empty optional values appear as **Not recorded** in the preview and as null fields in exports. Use **Export specific groups** to limit a download to groups selected on the current page. Changing pages clears that selection. With no groups selected, the download includes all filtered groups across all pages. When importing CSV into a spreadsheet,
-use text columns for identifiers. Excel and member exports have a 200,000-row limit. The exported selection metadata records the build,
-filters and filter-rule version.
+The application uses the MIT licence. Source attribution accompanies every download build.
 """)
+if catalogue is not None:
+    st.markdown(attribution_markdown(int(catalogue.manifest["built_at"][:4])))

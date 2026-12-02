@@ -5,7 +5,8 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 MODELS = Path(__file__).resolve().parents[2] / "dbt" / "reference" / "models"
-DAG = ("profiles", "selected", "organisation_universe", "organisation_profiles", "site_identity_candidates")
+DAG = ("profiles", "selected", "organisation_universe", "organisation_observations", "organisation_profiles",
+       "site_identity_candidates")
 TEMPLATES = Environment(loader=FileSystemLoader(MODELS), undefined=StrictUndefined)
 
 

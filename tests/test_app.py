@@ -166,6 +166,14 @@ def test_download_preserves_binding_order_and_keyword_witnesses(build):
         book.close()
 
 
+def select_location(test, row):
+    # AppTest exposes the dataframe but has no action for its selection event.
+    state = test._tree.get_widget_states()
+    widget = state.widgets.add(id=test.dataframe[0].proto.id)
+    widget.string_value = json.dumps({"selection": {"rows": [row], "columns": [], "cells": []}})
+    return test._run(state)
+
+
 def test_native_streamlit_filters_detail_and_download(build, monkeypatch):
     monkeypatch.setenv("LOCATIONS_MART_DIR", str(build.root))
     app = AppTest.from_file(str(ROOT/"app"/"search.py"), default_timeout=30).run()
@@ -173,13 +181,14 @@ def test_native_streamlit_filters_detail_and_download(build, monkeypatch):
     assert any("v0.5.0" in x.value for x in app.caption)
     assert app.expander[0].label == "How to use" and not app.expander[0].proto.expanded
     all_groups = app.subheader[0].value
-    app.multiselect[0].set_value(["England"]).run()
+    app.button(key="country-option-england").click().run()
     assert not app.exception and app.subheader[0].value != all_groups
     app.text_input[0].set_value("Ward Brand").run()
-    assert not app.exception and app.subheader[0].value == "1 suggested group"
-    group = catalogue.results(build, {"text":"Ward Brand"})[1].iloc[0].location_group_id
-    app.selectbox[0].set_value(group).run()
-    assert not app.exception and any(x.value == "Records matching the filters" for x in app.subheader)
+    assert not app.exception and app.subheader[0].value == "1 location"
+    assert app.expander[1].label == "Source records" and not app.expander[1].proto.expanded
+    select_location(app, 0)
+    assert not app.exception and any(x.value == "Records matching the filters" for x in app.caption)
+    assert "Ward Brand" in app.dataframe[1].value["Recorded value"].tolist()
     next(x for x in app.button if x.label == "Prepare download").click().run()
     assert "groups.csv" in app.session_state["prepared_export"][0]
     app.text_input[0].set_value("Kent").run()
@@ -187,7 +196,8 @@ def test_native_streamlit_filters_detail_and_download(build, monkeypatch):
     help_page = AppTest.from_file(str(ROOT/"app"/"help.py"), default_timeout=30).run()
     assert not help_page.exception
     assert [x.value for x in help_page.header] == [
-        "How to use the search","What you can find","How current the data is","Sources and licence","Columns and downloads"]
+        "Find and download locations", "What a location represents", "Coverage and limits",
+        "Source dates and older records", "Download fields and licence"]
 
 
 class Response:
@@ -295,10 +305,11 @@ def test_historical_postcode_search_ignores_spacing(build):
     assert set(compact.reference_term_id) == set(spaced.reference_term_id)
 
 
-def test_same_name_picker_can_remove_the_selected_entry(monkeypatch):
+def test_place_picker_preserves_same_name_organisation_alternatives(monkeypatch):
     import app.search as search
 
-    choices = [("org:a", "organisation", "Example Provider", "A", None, 1, "same", False)]
+    choices = [("org:a", "organisation", "Example Provider", "A", None, 1, "same", False),
+               ("org:b", "organisation", "Example Provider", "B", None, 2, "same", False)]
     matches = [("org:a", "Example Provider", "A", 1), ("org:b", "Example Provider", "B", 2)]
     monkeypatch.setattr(search, "find", lambda *args: choices)
     monkeypatch.setattr(search.reader, "same_name", lambda *args: matches)
@@ -311,12 +322,12 @@ discovery(SimpleNamespace(manifest_sha256='0'*64), filters)
 st.json(filters)
 """).run()
     run.text_input[0].set_value("Example Provider").run()
-    run.multiselect[0].set_value(["org:a"]).run()
+    run.selectbox[0].set_value("org:a").run()
     assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:a"]}
-    run.checkbox[0].uncheck().run()
-    assert not run.exception and json.loads(run.json[0].value) == {}
-    run.checkbox[1].check().run()
-    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:b"]}
+    run.selectbox[0].set_value(("same_name", "same")).run()
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:a", "org:b"]}
+    run.selectbox[0].set_value(None).run()
+    assert not run.exception and json.loads(run.json[0].value) == {"text":"Example Provider"}
 
 
 def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
@@ -348,7 +359,7 @@ def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
         db.execute("copy member_filter to ? (format parquet)", [str(members)])
     assets = {"location_group_export": groups, "member_filter": members}
     monkeypatch.setattr("app.data.verified_asset", lambda *args: assets[args[2]])
-    catalogue_ = Catalogue(root, {"build_id": "b", "data_scope": "fixture"}, "abc")
+    catalogue_ = Catalogue(root, {"build_id": "b", "data_scope": "fixture", "evaluation_date": "2026-12-02"}, "abc")
     total, first = catalogue.results(catalogue_, {})
     later_total, second = catalogue.results(catalogue_, {}, 1)
     assert total == later_total == 101
@@ -357,20 +368,23 @@ def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
     assert second.iloc[0].location_group_id == "g100"
 
     monkeypatch.setattr(search, "ensure_data", lambda: catalogue_)
-    monkeypatch.setattr(search, "currency", lambda _: "Fixture release")
+    monkeypatch.setattr(search, "show_details", lambda *args: None)
     run = AppTest.from_string("from app.search import render\nrender()", default_timeout=15).run()
-    run.multiselect[-1].set_value(["g000"]).run()
-    assert any("1 selected group from this page" in caption.value for caption in run.caption)
-    run.button[0].click().run()
+    select_location(run, 0)
+    next(c for c in run.checkbox if c.label == "Selected location only").check()
+    select_location(run, 0)
+    assert any("Includes the selected location" in caption.value for caption in run.caption)
+    next(b for b in run.button if b.label == "Prepare download").click()
+    select_location(run, 0)
     files, _ = run.session_state["prepared_export"]
     assert json.loads(files["selection.json"])["selected_groups"] == ["g000"]
     assert json.loads(files["selection.json"])["summary_rows"] == 1
 
     run.number_input[0].set_value(2).run()
-    assert not run.exception and run.multiselect[-1].value == []
-    assert any("all 101 filtered groups" in caption.value for caption in run.caption)
+    assert not run.exception and all(c.label != "Selected location only" for c in run.checkbox)
+    assert any("all 101 matching locations" in caption.value for caption in run.caption)
     assert "prepared_export" not in run.session_state
-    run.button[0].click().run()
+    next(b for b in run.button if b.label == "Prepare download").click().run()
     files, _ = run.session_state["prepared_export"]
     assert json.loads(files["selection.json"])["selected_groups"] == []
     assert json.loads(files["selection.json"])["summary_rows"] == 101
