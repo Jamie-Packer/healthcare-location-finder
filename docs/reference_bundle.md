@@ -1,117 +1,53 @@
-# Location reference bundle
+# Healthcare reference bundle
 
-Schema `1.0.0`. Column definitions, joins, identifier recipes and name normalisation are in [data_dictionary.md](data_dictionary.md). This note is how to download, check, load and replace one build.
+## Verify and load a build
 
-A build id identifies one produced dataset. A new build time does not by itself mean the rows changed. Adding a column is compatible within major version 1. Renaming, removing, or changing the meaning of a column needs a new major version. Do not import a bundle whose `schema_version` is missing or whose major version is not 1.
+The publication contract is **2.0.0**. The [dictionary](data_dictionary.md) and [machine-readable contract](reference_contract.json) define the ordered 20-table inventory, types, keys and versioned reader recipes. The registry in `ingest/v2/schema.py` generates both.
 
-## Download
+1. Fetch `channel.json` from the configured repository's `reference-v2-channel` branch. Each pointer identifies an immutable release by tag and pins both the manifest and bundle by SHA-256.
+2. Download the named `manifest.json`, check its exact-byte hash and confirm its build ID, schema and supported contract hash. Download the named ZIP and sidecar from that release. A selective reader checks each downloaded Parquet file against the same pinned manifest.
+3. Verify the ZIP and load the build into a new directory. Use the same build ID for all joins. Keep previous compatible releases for repeatable comparisons.
 
-The refresh workflow copies the current files onto the `data-latest` release. Until the first publish of schema 1.0.0, that release does not contain the zip. After that publish, the files are:
-
-- <https://github.com/Jamie-Packer/healthcare-location-finder/releases/download/data-latest/location-reference-bundle.zip>
-- <https://github.com/Jamie-Packer/healthcare-location-finder/releases/download/data-latest/location-reference-bundle.zip.sha256>
-
-The zip is one build. It contains `location.csv`, `search_entity.csv`, `entity_site.csv`, `entity_alias.csv`, `entity_identifier.csv`, `identity_changes.csv`, `entity_changes.csv`, `manifest.json`, `data_dictionary.md`, `coverage.md`, `ATTRIBUTION.md` and `release_diff.json`. The `.sha256` file is the checksum of the zip and is not inside it.
-
-Each publish also creates a release named `data-<build_id>`. That tag is not replaced. A later `data-latest` does not change a tag you have already downloaded. The release this contract replaces had no build id, so keep your own copy of any older snapshot.
-
-The Parquet files on the same release are the same rows in another format. They are not inside the zip. `manifest.json` lists them under `parquet`. The files inside the zip are listed under `outputs`.
-
-`build_status` in the manifest is `normal` when every source was fetched, `degraded` when a source was reused from its last good copy, and `partial` when a source was left out. `sample` and `fixture` are not full snapshots. Do not use them when the download fails.
-
-## Check
-
-1. Compare the zip's SHA-256 with the `.sha256` file. On Windows, `Get-FileHash location-reference-bundle.zip -Algorithm SHA256`. The two hashes must match before you unzip.
-2. Unzip the whole archive into an empty folder. One zip is one build. Do not mix files from two zips.
-3. Open `manifest.json`. `schema_version` must start with `1.`. `worktree_dirty` is false on a release built from a clean checkout. `outputs` gives each file's row count, byte size and SHA-256.
-4. Read `coverage.md` for the geography, the exclusions, and whether any source is stale or missing. `publisher_date` is the publisher's edition, `checked_at` is when the file was read, and `built_at` is when the tables were made.
-
-From a checkout of this repository, `python -m ingest.bundle verify location-reference-bundle.zip` checks the manifest, the checksums, the keys, the references and the column types. A schema major version other than 1 fails with `unsupported schema version`. A bad checksum, a duplicate key, a dangling membership or a value that does not match its type fails the same way. A shared alias is allowed.
-
-## Load
-
-Import keys and codes as text, including leading zeros. Empty fields are null. Dates are `YYYY-MM-DD`. Booleans are `true` or `false`. Details are in the dictionary.
-
-Load `manifest.json` and `data_dictionary.md` first and stop if the schema major version is not 1. Then load the five reference tables, in any order:
-
-1. `location.csv`
-2. `search_entity.csv`
-3. `entity_site.csv`
-4. `entity_alias.csv`
-5. `entity_identifier.csv`
-
-`identity_changes.csv` and `entity_changes.csv` are the comparison with the previous release. They are not part of the reference model.
-
-Joins:
-
-1. `search_entity.entity_id` to `entity_site.entity_id`.
-2. `entity_site.location_id` to `location.location_id`.
-3. `entity_alias.entity_id` and `entity_identifier.entity_id` to `search_entity.entity_id`.
-4. A site entity joins to its site on `search_entity.location_id`. That column is empty for every other entity type. `entity_id` for a site is `site:` plus the location id, so the two values are not the same.
-
-Replace the folder below with the directory you extracted. It does not have to be this path.
-
-```powerquery
-let
-    LocationReferenceFolder = "C:\location-reference",
-    LoadText = (fileName as text, textColumns as list) as table =>
-        let
-            source = Csv.Document(
-                File.Contents(LocationReferenceFolder & "\" & fileName),
-                [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]
-            ),
-            promoted = Table.PromoteHeaders(source, [PromoteAllScalars = true]),
-            typed = Table.TransformColumnTypes(
-                promoted,
-                List.Transform(textColumns, each {_, type text})
-            )
-        in
-            typed,
-    Location = LoadText("location.csv", {"location_id", "nhs_code", "regulator_id", "parent_code", "postcode"}),
-    Entity = LoadText("search_entity.csv", {"entity_id", "code", "location_id"}),
-    Membership = LoadText("entity_site.csv", {"entity_id", "location_id"}),
-    Alias = LoadText("entity_alias.csv", {"alias_id", "entity_id", "source_record_key"}),
-    Identifier = LoadText("entity_identifier.csv", {"entity_id", "identifier_value"})
-in
-    Location
+```powershell
+python -m ingest.bundle verify <release-directory>/location-reference-bundle.zip --parquet <release-directory>
 ```
 
-Give the same text type to every other key or code you keep. Filter `Membership` to one `entity_id`, then join `Location` on `location_id`, for the current sites linked to that place.
+The ZIP contains the 20 CSVs and the manifest, attribution, dictionary, coverage, acquisition ledger and comparison report. Release Parquets use the same types and values. Keys and qualified codes are text. Empty CSV fields represent nulls. Dates are calendar dates in ISO format and acquisition times are UTC strings. The first build has typed-empty adjacent-build comparison tables.
 
-## Examples
+## Read the evidence
 
-These rows show the joins. A later build can add or drop a row. The zip you downloaded is the list for that build.
+- `source_record` is the qualified identity. `source_observation` identifies retained facts in a particular `source_edition`. Name, identifier, address and attribute claims point to their owning observation. Assertions point to source record endpoints and retain native relationship types, dates and edition.
+- `location_record` maps eligible records to suggested groups and their identifier-linked units. It records the selected observation and exact name/address claims used for grouping. Suggested groups use the normalised primary name and full postcode when a coherent pair is available. Unit members retain their individual native identities.
+- `organisation_record` binds source identities to organisation records. A supported cross-reference or qualified registration can join compatible records. Exact organisation-name groups are a picker aid. The guarded provider-address rule has a comparison flag and remains disabled in scheduled builds.
+- `entity_location` retains each projected assertion or geography route and its member. Use `current_eligible` for current discovery. The reason, freshness and evaluation date explain the status. Count distinct groups after applying member filters.
+- `resolution_decision` and `resolution_evidence` retain direct candidate edges, the evidence checked and unit group assignments. Adjacent changes identify supported overlap and source-field trails. Group keys can change when the chosen pair changes. Organisation keys can change when the governing source anchor changes. Keep actual members and exact build IDs when retaining a selection.
 
-**Site.** The Shelburne Hospital, `location_id` `92c342221e225e893ef81b724be65cbe`. NHS code `NT435` (`nhs_code_system` `ods`) and Care Quality Commission id `1-128767252`. `location_id_basis` is `ods` because that NHS code is on one current location. The identifier table keeps both values. The site entity is `site:` plus the location id, and `search_entity.location_id` carries the location id itself.
+`reference-term-1` carries exact native or derived term attribution. Historical terms require explicit opt-in. `group-export-1` has one summary per qualifying group. `group-member-detail-1` preserves its member, claim and witness paths. Join summary to detail on `reference_build_id` and `location_group_id`. Member filters use OR within a facet and AND across facets on the same member and compatible address route. The export's broad keyword string combines names, postcodes and identifiers from the group and its current organisation associations.
 
-**Provider.** `provider:RYY`, Kent Community Health NHS Foundation Trust, subtype `nhs_trust` from `ods_etr`. The provider link does not say which county a site is in. In one build this trust had sites in Kent, East Sussex and Surrey. Selecting the provider returns all of those sites. Selecting the county `county:E10000016` (Kent) returns the Kent sites of every provider, not this trust alone.
+The app initially loads the search entity, organisation, member filter and group summary assets. Member details, original assertions and acquired historical terms load on demand. Each asset uses the accepted manifest checksum. Exports include selection JSON or an Excel worksheet with the build ID and filter parameters. The Excel workbook supports up to 200,000 total data rows and member CSV supports up to 200,000 member rows.
 
-**Area.** Medway is a unitary authority. Its sites have no `county_name`, so they are not members of Kent. That is the same rule as the Medway check in the model tests. A missing county outside England, and for an English unitary authority, is unknown rather than an error.
+## Source handling and rebuilds
 
-**Same name, two sites.** Airedale General Hospital, postcode `BD20 6TD`, is two sites:
+The publisher validates core products in all four UK nations and can use compatible last-good projections for up to 28 calendar days since their last successful check. Optional history coverage and ORD enrichment have separate states. A required-core failure leaves the channel at the last accepted release.
 
-| location_id | Provider | Regulator id |
-| --- | --- | --- |
-| `2fafc5aa0cd448efe23f0e106a5e6725` | Airedale NHS Foundation Trust (`RCF`) | `RCF22` |
-| `cfcbb68d1f4fdb699add27f72def305a` | Bradford District Care NHS Foundation Trust (`TAD`) | `TADY6` |
+The published cache retains allowlisted product projections, source member hashes and scoped lookup artifacts. Product edition digests exclude physical row locators and acquisition time. Office addresses are retained for explicitly identified public bodies. Company and charity numbers retain their original text and issuer qualification. The converter keeps service premises and structured extent clues within the catalogue's coverage. Contact and manager fields and unconstrained conditions text are outside the projection. See [CQC data reuse](https://www.cqc.org.uk/about-us/transparency/using-cqc-data), [CIW data reuse](https://www.careinspectorate.wales/our-data), [ODS coverage](https://digital.nhs.uk/services/organisation-data-service) and [RQIA's open-data register](https://www.opendatani.gov.uk/%40the-regulation-and-quality-improvement-authority/rqia-regulated-services).
 
-The shared name does not merge them. Compare names on `entity_alias`, not on `match_string`. `match_string` also contains the parent, the town, the postcode and the codes, and it drops common words.
+The Friday 10:00 UTC ORD cache workflow provides bounded daylight lookups for eligible Welsh sites and directly referenced records. Monday's 04:00 UTC refresh reads a verified artifact or compatible last-good cache. The per-code ledger separates failed, empty and unattempted checks and records the age of the last success. Expired facts can remain inspectable without supporting current associations. The repository maintainer owns the bridge review before the planned September 2027 ORD retirement. [ODS ORD catalogue](https://digital.nhs.uk/developer/api-catalogue/organisation-data-service-ord), [ODS retirement update](https://digital.nhs.uk/services/organisation-data-service/news-and-alerts/latest-news).
 
-## Identifiers
+The pipeline stages typed facts in DuckDB. The SQL models in `dbt/reference` supply relational candidates to Python identity resolution. The publisher then joins those decisions to exact source evidence, generates the consumer profiles and checks the exported files by reimporting them. The earlier dbt project remains available for comparing the version-one transformation. The old `location_history.parquet` remains associated with its original schema and release.
 
-`location_id` and `entity_id` are text. They are not replaced on a rebuild when the governing source value is unchanged. A change of name, spelling, address or row order does not change them. A name match is not a merge.
+## Promotion and rollback
 
-Northern Ireland hospital ids hash the stored `site_key`. That key was first written from the upper-case name and the compacted postcode, and it is now a column on the hospital list. Editing the name or the postcode does not mint a new id. Editing `site_key` does. RQIA provider ids are derived from the provider name, because that register has no provider id. A renamed RQIA provider is a new provider key. No other id is minted from a display name.
+| Channel or tag | Role |
+|---|---|
+| `reference-v2-preview-<build_id>` | Review prerelease |
+| `reference-v2-candidate-<build_id>` | Candidate prerelease |
+| `reference-v2-<build_id>` | Normal release verified against the prepared bytes |
+| `reference-v2-channel` | Branch containing the current channel pointer |
+| `data-<build_id>`, `data-latest` | Retained v1 history and reader assets |
 
-An England location moves from a Care Quality Commission id to an Organisation Data Service id when its organisation code is on exactly one current location. The old and new keys are both kept in `entity_identifier`. That is a transition. It is not a promise that the surrogate never changes.
+The writer stages the exact assets in a draft and checks the remote byte sizes and digests. The tag stays bound to those assets. Then the writer publishes with the generic latest flag disabled and updates the one channel file using the expected Git file SHA. Scheduled and manual promotions and rollbacks use the same concurrency group. A stale expected SHA means the prepared operation needs a new review against the current channel. The build ID includes the producing commit, Actions run and attempt. Local preview IDs work with the local reader.
 
-`identity_changes.csv` is the difference from the previous `data-latest` release. `transition` is one row with both site keys, including a Care Quality Commission location that moved to an Organisation Data Service key. `unresolved` means the same identifier points at more than one site, and this build does not pick one: each of those sites is its own row, with only that release's key filled in. A site whose key changed is not also listed as removed and added. `entity_changes.csv` lists added, removed and renamed sites and entities, and added or removed memberships. A rename keeps the same id. Nothing in either file deletes a previous zip.
+Before enabling stable writes, verify repository immutability and branch permissions, the hosted reader's cold and warm paths, the approved retained v1 build and its freshness deadline and contingency. Create the dedicated channel branch and use the existing refresh workflow's manual operation to prepare and promote the reviewed package on the approved publisher branch. Set `REFERENCE_V2_PUBLISHER_BRANCH` when bootstrapping from that branch. The app can adopt the v2 channel after its first successful promotion. `REFERENCE_V2_PROMOTION_ENABLED` gates stable writes. `REFERENCE_V2_ORD_ENABLED` independently gates scheduled cache collection and use after hosted handoff verification. [GitHub release limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases), [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
-## Replace a snapshot
-
-1. Keep the zip you are using, and the `.sha256` file beside it.
-2. Download the new zip and its `.sha256` file. The build id is in `manifest.json` after you unzip, and it is also the name of the `data-<build_id>` release.
-3. Check the new checksum, then unzip into a new folder. Point the folder parameter at that folder.
-4. To go back, point the folder parameter at the previous extract. Do not copy single CSV files from a newer zip into an older folder.
-
-The Monday workflow publishes when the source files change, and also when the output contract changes and the files do not. A failed check does not replace `data-latest` or an existing `data-<build_id>` release.
+A manual rollback uses an existing compatible normal tag, its reviewed manifest SHA, the current pointer Git SHA and a reason. It advances the sequence while selecting the older immutable bytes. The reader rejects a lower sequence or divergent bytes at the same sequence.

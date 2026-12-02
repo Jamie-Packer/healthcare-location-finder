@@ -136,8 +136,8 @@ class Facts:
                   "date" if k in DATE_FIELDS or k in ("operator_legal_start","operator_legal_end","checked_on") else
                   "integer" if k=="max_approved_places" else "text",row[k])
                  for k in row if k in retained]
-        attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if not text(row[k])
-                     and k in {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"})
+        blank_fields = {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"}
+        attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if k in blank_fields and not text(row[k]))
         if "provider_field" in row:
             attrs.append((field_registry(self.product),"provider_field",0,"reference",row["provider_field"]))
         for ordinal, native_role in enumerate(row.get("native_roles",())):

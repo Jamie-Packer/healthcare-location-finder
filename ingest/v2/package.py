@@ -123,6 +123,30 @@ def validate_manifest(m):
             raise ValueError(f"Invalid manifest table {table}")
 
 
+def verify_coverage(db,manifest):
+    from .intake import CACHE_DAYS, MAINTAINED, REGISTRY, REQUIRED, registry_shape
+
+    editions=dict(db.execute("""select source_product_id,content_sha256 from source_edition
+        where source_product_id not like 'ord/%'""").fetchall())
+    rows=manifest["sources"]
+    products={r["product"]:r for r in rows}
+    if len(products)!=len(rows) or set(editions)!={r["product"] for r in rows if r["state"]!="omitted"}:
+        raise ValueError("Coverage differs from staged source editions")
+    if manifest["required_core_complete"] and not REQUIRED <= editions.keys():
+        raise ValueError("Required-core coverage is incomplete")
+    for product,digest in editions.items():
+        row=products[product]
+        if row["sha256"]!=digest or row["state"] not in ("included","cached"):
+            raise ValueError("Coverage content hash or state is invalid")
+        if manifest["data_scope"]=="full":
+            registry_shape(product,row["rows"],row.get("raw_rows"))
+        if manifest["acquisition_mode"]=="checked" and product!=MAINTAINED:
+            evaluation=datetime.fromisoformat(manifest["built_at"]).date()
+            success=datetime.fromisoformat(row["last_success_at"]).date()
+            if not 0<=(evaluation-success).days<=CACHE_DAYS[REGISTRY[product].key]:
+                raise ValueError("Included product has expired or invalid check time")
+
+
 def verify(archive,parquet=None):
     side=(parquet or archive.parent)/(ZIP+".sha256")
     if parquet or side.is_file():
@@ -188,6 +212,7 @@ def verify(archive,parquet=None):
                     check.unlink()
                 path.unlink()
             validate(db)
+            verify_coverage(db,m)
             for r in acquisition["requests"]:
                 if r["source_edition_id"] and not db.execute("""select 1 from source_edition where
                     source_edition_id=? and source_product_id=? and content_sha256=?""",

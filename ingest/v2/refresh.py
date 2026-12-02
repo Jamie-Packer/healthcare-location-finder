@@ -98,6 +98,10 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
         identifier = build(raw,out,v1=v1,bridge=bridge_path,now=now,projected=projected,
                            acquisitions=acquisitions,accepted=previous,baseline=baseline,
                            diagnostics=report,force=force)
+        if identifier:
+            data=json.loads(report.read_text(encoding="utf-8"))
+            data.update(action="prepared",manifest_sha=sha256_file(out/"manifest.json"))
+            write_json(report,data)
         output_fields(action="prepared" if identifier else "skip", expected_sha=sha or "",
                       manifest_sha=sha256_file(out/"manifest.json") if identifier else "",
                       build_id=identifier or "", artifact=f"reference-v2-r{os.getenv('GITHUB_RUN_ID','local')}-a{os.getenv('GITHUB_RUN_ATTEMPT','1')}")

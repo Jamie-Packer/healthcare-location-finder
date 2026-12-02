@@ -43,6 +43,14 @@ def project(db, evaluation, ledger, sources=()):
         left join board_names b on (t.record_namespace='area_scotland_health_board_code' and t.canonical_identifier=b.code)
         or (t.record_namespace='area_scotland_health_board_name' and norm(t.native_identifier)=b.bare)
         where r.interpretation_kind='geography_of_source_record' and t.record_namespace like 'area_scotland_%'""")
+    db.execute("""insert into routes by name select 'area:ods_geography:'||t.canonical_identifier eid,
+        case r.target_role_code when 'RO142' then 'health_board' else 'region' end etype,
+        'ODS geography '||t.native_identifier label,t.native_identifier code,'ods_geography' issuer,
+        r.gid,'geography' typ,'geography_of_source_record' relation,r.subject_record_id rid,
+        r.assertion_id assertion,k('ev1','source_area',r.assertion_id) witness,'geography' extent,'ods-source-area-1' as rule,
+        r.evaluated_state state,case when r.evaluated_state='current' then 'source_geography' else r.basis end basis,
+        r.freshness,'source_area' geo from linked_assertions r join source_record t on t.source_record_id=r.target_record_id
+        where t.record_namespace='area_ods' and r.target_role_code in ('RO128','RO142','RO185','RO209')""")
     db.execute("""create table addresses as select a.*,l.source_record_id rid,l.location_group_id gid from
         source_address a join location_record l on l.selected_observation_id=a.source_observation_id
         where a.address_role in ('service_location','service_base','other_service_location')""")

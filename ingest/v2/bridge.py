@@ -20,8 +20,17 @@ VERSION = "ord-public-fields-2"
 PRODUCT = "ord/organisation"
 AGE_DAYS = 28
 OUTCOMES = ("success_nonempty","success_empty","failed","not_attempted")
+ODS_ROOT = "2.16.840.1.113883.2.1.3.2.4.18.48"
+PREMISE_FIELDS = ("AddrLn1","AddrLn2","AddrLn3","Town","PostCode","Country","UPRN")
 BASE = "https://directory.spineservices.nhs.uk/ORD/2-0-0/organisations/"
 CODES = re.compile("[A-Z0-9]{2,12}")
+RELATIONSHIPS = {
+    "RE2": ("IS A SUB-DIVISION OF", "subdivision_of"),
+    "RE3": ("IS DIRECTED BY", "directed_by"),
+    "RE4": ("IS COMMISSIONED BY", "commissioner_of_source_record"),
+    "RE5": ("IS LOCATED IN THE GEOGRAPHY OF", "geography_of_source_record"),
+    "RE6": ("IS OPERATED BY", "operator_of_source_record"),
+}
 
 
 def utc():
@@ -42,7 +51,7 @@ def universe(root, projection=None, evaluation=None):
 
 def project(payload, code):
     org = payload["Organisation"]
-    if str(org["OrgId"]["extension"]).upper()!=code:
+    if str(org["OrgId"]["extension"]).upper()!=code or org["OrgId"].get("root",ODS_ROOT)!=ODS_ROOT:
         raise ValueError("Unexpected record identity")
     def intervals(items):
         return sorted([[str(i["Type"]),i.get("Start"),i.get("End")] for i in items],key=canonical)
@@ -50,7 +59,7 @@ def project(payload, code):
     for rel in org.get("Rels",{}).get("Rel",[]):
         target=rel["Target"]
         orgid=str(target["OrgId"]["extension"]).upper()
-        if not CODES.fullmatch(orgid):
+        if not CODES.fullmatch(orgid) or target["OrgId"].get("root",ODS_ROOT)!=ODS_ROOT:
             raise ValueError("Invalid target")
         role=target.get("PrimaryRoleId",{})
         rels.append(dict(code=rel["id"],instance=str(rel["uniqueRelId"]) if "uniqueRelId" in rel else None,
@@ -62,7 +71,7 @@ def project(payload, code):
     # are outside the bridge projection.
     loc = org.get("GeoLoc",{}).get("Location",{})
     klass = org.get("orgRecordClass")
-    premises = {field:str(loc[field]) for field in ("AddrLn1","AddrLn2","AddrLn3","Town","PostCode","Country","UPRN")
+    premises = {field:str(loc[field]) for field in PREMISE_FIELDS
                 if klass=="RC2" and loc.get(field) not in (None,"")}
     return dict(code=code,name=org.get("Name"),status=org.get("Status"), record_class=klass,
                 updated=org.get("LastChangeDate"),dates=intervals(org.get("Date",[])),
@@ -83,17 +92,45 @@ def load(path, codes, run=None, branch=None, commit=None):
         raise ValueError("Incompatible lookup artifact")
     for code,r in entries.items():
         successful = r["last_success_at"]
-        if (not CODES.fullmatch(code) or r["lookup_outcome"] not in OUTCOMES
+        if (r.keys()!=blank().keys() or not CODES.fullmatch(code) or r["lookup_outcome"] not in OUTCOMES
                 or r["response_sha256"]!=(checksum(r["facts"]) if successful else None)):
             raise ValueError("Invalid lookup entry")
-        if r["facts"] is not None and (not successful or r["facts"]["code"]!=code):
-            raise ValueError("Invalid lookup owner")
+        if r["facts"] is not None:
+            if not successful or r["facts"]["code"]!=code:
+                raise ValueError("Invalid lookup owner")
+            check_projection(r["facts"])
         if r["last_attempt_at"] and successful and instant(successful)>instant(r["last_attempt_at"]):
             raise ValueError("Lookup success is newer than its attempt")
     if not set(codes)<=entries.keys():
         raise ValueError("Incomplete eligible lookup universe")
     instant(meta["checked_at"])
     return entries
+
+
+def check_projection(facts):
+    def nullable_text(value):
+        return value is None or isinstance(value,str)
+
+    def intervals(values):
+        return isinstance(values,list) and all(isinstance(v,list) and len(v)==3 and all(map(nullable_text,v))
+                                               for v in values)
+
+    if (facts.keys()!=set("code name status record_class updated dates roles premises relationships".split())
+            or any(not nullable_text(facts[f]) for f in ("code","name","status","record_class","updated"))
+            or not intervals(facts["dates"])
+            or not set(facts["premises"])<=set(PREMISE_FIELDS)
+            or (facts["premises"] and facts["record_class"]!="RC2")
+            or any(not nullable_text(v) for v in facts["premises"].values())):
+        raise ValueError("Unrecognised source fields in lookup projection")
+    for role in facts["roles"]:
+        if len(role)!=5 or not all(nullable_text(role[i]) for i in (0,1,3)) or (
+            role[2] is not None and type(role[2]) is not bool) or not intervals(role[4]):
+            raise ValueError("Unrecognised role in lookup projection")
+    for rel in facts["relationships"]:
+        scalar = set("code instance status target target_role role_instance".split())
+        if (rel.keys()!=scalar|{"dates"} or not all(nullable_text(rel[k]) for k in scalar)
+                or not CODES.fullmatch(rel["target"]) or not intervals(rel["dates"])):
+            raise ValueError("Unrecognised relationship in lookup projection")
 
 
 def blank():
@@ -223,7 +260,8 @@ def include(facts, requests_, entries):
         oid=facts.observe(rid,"ods",row,"code",kind)
         exact = set()
         for index,r in enumerate(record["relationships"]):
-            target=facts.record("ods",r["target"])
+            target=facts.record("area_ods" if r["code"]=="RE5" else "ods",r["target"])
+            label, interpretation = RELATIONSHIPS.get(r["code"],(None,"other"))
             dates={}
             for typ,start,end in r["dates"]:
                 if typ in ("Legal","Operational"):
@@ -240,12 +278,11 @@ def include(facts, requests_, entries):
                 source_edition_id=eid,subject_record_id=rid,subject_observation_id=oid,target_record_id=target,
                 native_relationship_id=native,assertion_comparison_scheme=scheme,
                 assertion_comparison_key=key("ac1",scheme,PRODUCT,rid,*parts),source_field=field,
-                native_relation_code=r["code"],native_status=r["status"],assertion_state={
+                native_relation_code=r["code"],native_relation_label=label,native_status=r["status"],assertion_state={
                     "ACTIVE":"active","INACTIVE":"inactive"}.get((r["status"] or "").upper(),"unknown"),
                 state_basis="explicit" if r["status"] else "not_supplied",target_role_code=r["target_role"],
                 target_role_instance_id=r["role_instance"],source_locator=f"Rels.Rel[{index}]",
-                interpretation_kind={"RE6":"operator_of_source_record","RE4":"commissioner_of_source_record",
-                    "RE5":"directed_by","RE2":"subdivision_of"}.get(r["code"],"other"),interpretation_rule="ord-rel-1",**dates)
+                interpretation_kind=interpretation,interpretation_rule="ord-rel-1",**dates)
 
 
 def require_window(now):
@@ -259,6 +296,7 @@ def outcome_totals(entries):
 
 
 def write_artifact(path,codes,entries,branch=None):
+    entries = dict(sorted(entries.items()))
     meta=dict(version=VERSION,universe=checksum(sorted(codes)),entries_sha256=checksum(entries),checked_at=utc(),
               age_days=AGE_DAYS,run=os.getenv("GITHUB_RUN_ID"),branch=branch or os.getenv("GITHUB_REF_NAME"),
               commit=os.getenv("GITHUB_SHA"))

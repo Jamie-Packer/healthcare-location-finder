@@ -115,9 +115,12 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
     codes=bridge.universe(raw,evaluation=DATE)
     code=codes[0]
     response=dict(code=code,name="Example community hospital",status="Active",record_class="RC2",
-                  updated="2026-11-01",dates=[["Operational","2009-01-01",None]],roles=[],premises={},
+                  updated="2026-11-01",dates=[["Operational","2009-01-01",None]],
+                  roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],premises={},
                   relationships=[dict(code="RE6",instance="000828",status="Active",target="7A4",
-                                      target_role="RO142",role_instance="0048",dates=[["Operational","2009-01-01",None]])])
+                                      target_role="RO142",role_instance="0048",dates=[["Operational","2009-01-01",None]]),
+                                 dict(code="RE5",instance="000829",status="Active",target="W001",
+                                      target_role="RO185",role_instance="0049",dates=[])])
     entries={code:dict(bridge.blank(),facts=response,last_success_at="2026-11-04T10:00:00Z",
                        last_attempt_at="2026-11-04T10:00:00Z",response_sha256=bridge.checksum(response))}
     artifact=tmp_path/"ord.json"
@@ -131,6 +134,8 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
             resolve(db)
             project(db,day,json.loads((root/"acquisition_status.json").read_text()))
             validate(db)
+            assert db.execute("""select interpretation_kind,target_role_code from source_relationship
+                     where native_relationship_id='000829'""").fetchall()==[("geography_of_source_record","RO185")]
             facts.append(db.execute("""select r.assertion_id,l.association_state,l.freshness_state,
                     l.current_eligible,r.target_role_instance_id from entity_location l
                     join source_relationship r using(assertion_id) where r.native_relationship_id='000828'""").fetchall()[0])

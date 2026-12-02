@@ -1,203 +1,471 @@
-# Location reference data dictionary
+# Healthcare reference catalogue
 
-Schema version `1.0.0`. Name normalisation `name-norm-1`.
+Schema 2.0.0. The first column is the primary key of each base table.
+T is text, I is a signed 64-bit integer, B is boolean and D is a calendar date. An exclamation mark denotes a required value.
 
-A schema version describes this interface. A build id identifies one produced dataset. A new build time does not by itself mean the rows changed. Adding a column is compatible within the same major version. Renaming, removing, or changing the meaning of a column needs a new major version.
+## source_edition
 
-Empty fields are null. Dates are ISO `YYYY-MM-DD`. Timestamps are UTC. Identifiers and codes are text. Booleans are `true` or `false`.
 
-## Joins
 
-1. `search_entity.entity_id` to `entity_site.entity_id`.
-2. `entity_site.location_id` to `location.location_id`.
-3. `entity_alias.entity_id` and `entity_identifier.entity_id` to `search_entity.entity_id`.
-4. A site entity joins to its site with `search_entity.location_id`. That column is empty for every other entity type. `entity_id` is `site:` plus the location id, so the two values are not the same.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_edition_id | T! |  |  |
+| source_product_id | T! |  |  |
+| projection_version | T! |  |  |
+| publisher | T! |  |  |
+| source_url | T? |  |  |
+| content_sha256 | T! |  |  |
+| published_date | D? |  |  |
+| effective_date | D? |  |  |
+| source_format | T! |  | csv, ods, xlsx, json, parquet, maintained_csv |
+| licence_url | T? |  |  |
 
-A country, county, provider, or other entity returns the current sites linked to it. That is not a certified population of every healthcare setting in the area. A provider can cover more than one county. A site's county does not say which provider runs it.
+## source_record
 
-## How display names are chosen
 
-Provider names prefer the organisation's own register. If the Care Quality Commission records the same name apart from case, the Care Quality Commission casing is kept. Otherwise the name that appears on the most sites is used, and the lowest name breaks a tie. The same rule, most frequent then lowest, chooses any other entity whose source rows disagree. A case-only difference is kept as its own alias so the original text remains available.
 
-## Name normalisation
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_record_id | T! |  |  |
+| record_namespace | T! |  |  |
+| native_identifier | T? |  |  |
+| canonical_identifier | T? |  |  |
+| identity_basis | T! |  | native, derived_endpoint |
+| anchor_record_id | T? | source_record |  |
+| derived_identity_key | T? |  |  |
 
-`name-norm-1` upper-cases the text, strips accents, turns `&` into `AND`, drops apostrophes, and turns every other run of punctuation or spacing into a single space. It does not remove words. `match_string` is a separate discovery field: it also removes common words and mixes in the parent, town, postcode and codes. Compare names with `entity_alias`, not with `match_string`.
+## source_observation
 
-A value that normalisation reduces to nothing is kept, with `normalisation_status` `empty_after_normalisation` and an empty `alias_normalised`. The same normalised name may belong to several entities.
 
-## Identifiers
 
-`location_id` is `md5` of a prefix and the governing source value:
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_observation_id | T! |  |  |
+| source_record_id | T! | source_record |  |
+| source_edition_id | T! | source_edition |  |
+| observation_origin | T! |  | independent_record, embedded_endpoint |
+| source_locator | T! |  |  |
+| occurrence_count | I! |  |  |
+| record_kind | T! |  | organisation, site, service, practice, service_base, geography, unknown |
+| native_class_code | T? |  |  |
+| native_class_label | T? |  |  |
+| native_status | T? |  |  |
+| record_state | T! |  | active, inactive, unknown |
+| state_basis | T! |  | explicit, product_scope, not_supplied |
+| legal_start_date | D? |  |  |
+| legal_end_date | D? |  |  |
+| operational_start_date | D? |  |  |
+| operational_end_date | D? |  |  |
+| registration_start_date | D? |  |  |
+| registration_end_date | D? |  |  |
+| source_updated_date | D? |  |  |
+| service_category | T? |  | hospital, gp, care_home, home_care, other |
+| service_category_rule | T? |  |  |
 
-| Basis | Input |
-| --- | --- |
-| `ods` | `ods:` and the Organisation Data Service site code |
-| `cqc` | `cqc:` and the Care Quality Commission location id |
-| `phs` | `phs:` and the Public Health Scotland hospital or practice code |
-| `ciw` | `ciw:` and the Care Inspectorate Wales service URN |
-| `care_inspectorate` | `care_inspectorate:` and the Care Inspectorate service id |
-| `rqia` | `rqia:` and the RQIA service id |
-| `hsc_seed` | `hsc:` and the manually maintained `site_key` on the Northern Ireland hospital list |
+## source_name
 
-An England Care Quality Commission location uses the Organisation Data Service basis when its organisation code appears on exactly one current Care Quality Commission location. A later change in that count changes `location_id`. The identifier table keeps both codes. That change is a transition, not a guarantee that the surrogate stayed put.
 
-A provider key is `provider:` plus the organisation code. The `provider:` prefix is the entity type. The issuing system is `identifier_system`. Organisation Data Service codes and Care Quality Commission provider ids of the form `1-…` stay distinct. Where the Care Quality Commission uses an Organisation Data Service organisation code, the published system is `ods`.
 
-Northern Ireland hospital keys are manually maintained. `site_key` was first written from the upper-case name and the postcode with the space removed, and that text is now stored on the hospital list. Changing the name or postcode columns does not change `location_id`. Changing `site_key` does, and the new value is a different site. RQIA provider keys are `derived`: the register has no provider id, so the key is an md5 of the provider name. A name change mints a new provider key. No other identifier is minted from a display name.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_name_id | T! |  |  |
+| source_observation_id | T! | source_observation |  |
+| source_field | T! |  |  |
+| name_kind | T! |  | primary, alternative, brand, known_as, other |
+| ordinal | I! |  |  |
+| name_text | T! |  |  |
+| name_normalised | T? |  |  |
+| normalisation_version | T! |  |  |
 
-Entity ids are not replaced on a rebuild when the governing source value is unchanged. A change of name, spelling, address, or row order does not change them.
+## source_identifier
 
-## Membership
 
-| membership_type | Meaning |
-| --- | --- |
-| `self` | The site entity for that site. |
-| `provider` | The organisation recorded as running the site. |
-| `postcode` | The site's own postcode. |
-| `geography` | Country, region, county, or local authority from the postcode lookup, or the country recorded on the source when the postcode is not in the lookup. |
-| `health_area` | Integrated care board, health board, or HSC trust area. |
 
-These are current reference links. A missing county is normal outside England, and for English unitary authorities. Health boards, integrated care boards and HSC trust areas are different entity types.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_identifier_id | T! |  |  |
+| source_observation_id | T! | source_observation |  |
+| source_field | T! |  |  |
+| identifier_system | T! |  |  |
+| identifier_value | T! |  |  |
+| identifier_canonical | T? |  |  |
+| identifier_role | T! |  | native_id, same_record_cross_reference, legal_registration, other |
+| claim_basis | T! |  | source_asserted, validated_source_rule |
+| rule_version | T? |  |  |
 
-NHS trusts, Welsh health boards, Scottish health boards and HSC trusts are included even when they have no current site (`site_count` 0). Independent providers are included only when a current site records them. Provider subtype comes from the organisation register or, failing that, from one Care Quality Commission sector or one Care Inspectorate Wales provider type. It is `unknown`, and `entity_subtype_source` is empty, when those sources do not agree or do not classify the organisation. It is never guessed from the name.
+## source_address
 
-## Code lists
 
-Identifier systems: `ods`, `phs_hospital`, `phs_practice`, `phs_health_board`, `cqc_location`, `cqc_provider`, `ciw_service`, `ciw_provider`, `care_inspectorate_service`, `care_inspectorate_provider`, `rqia_service`, `rqia_provider`, `hsc_seed`, `hsc_trust`, `ons_region`, `ons_county`, `ons_local_authority`, `ons_health_area`, `ons_postcode`, `ods_health_area`, `unknown`.
 
-Provider subtypes: `nhs_trust`, `nhs_health_board`, `hsc_trust`, `independent_healthcare`, `nhs_organisation`, `social_care`, `primary_medical`, `dental`, `ambulance`, `local_authority`, `charity`, `company`, `individual`, `unknown`.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_address_id | T! |  |  |
+| source_observation_id | T! | source_observation |  |
+| source_field | T! |  |  |
+| address_role | T! |  | provider_contact, provider_registered, service_location, service_base, other_service_location, unspecified |
+| ordinal | I! |  |  |
+| address_line_1 | T? |  |  |
+| address_line_2 | T? |  |  |
+| address_line_3 | T? |  |  |
+| town | T? |  |  |
+| postcode | T? |  |  |
+| postcode_compact | T? |  |  |
+| postcode_status | T! |  | usable_shape, invalid, missing |
+| country_name | T? |  |  |
+| uprn | T? |  |  |
+| address_text | T? |  |  |
+| postcode_lookup_outcome | T! |  | current, terminated, unmatched, invalid, missing, not_attempted |
+| postcode_lookup_source_edition_id | T? | source_edition |  |
+| postcode_lookup_rule | T! |  |  |
 
-`nhs_code` on a site is not one system. Use `nhs_code_system`. `unknown` means a provider code is published but the source does not say which organisation issued it. The same text under `ods` or `cqc_provider` is a different identifier.
+## source_attribute
 
-## Tables
 
-### `location.csv`
 
-One current reference site. Key: `location_id`.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| source_attribute_id | T! |  |  |
+| source_observation_id | T! | source_observation |  |
+| source_field | T! |  |  |
+| attribute_key | T! |  |  |
+| ordinal | I! |  |  |
+| value_type | T! |  | text, code, date, datetime, integer, decimal, boolean, reference |
+| value_text | T? |  |  |
+| value_presence | T! |  | value, supplied_blank |
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `location_id` | text | no | Surrogate site key. An md5 of the governing source identifier. Import as text. |
-| `name` | text | no | Display name. A combined England record keeps the Care Quality Commission name. |
-| `parent_name` | text | yes | Organisation name recorded on the site row. |
-| `parent_code` | text | yes | Organisation code recorded on the site row. The issuing system is on the provider entity, not in this column. |
-| `address` | text | yes | Street address. It is not part of match_string. |
-| `postcode` | text | yes | Postcode, with the usual space. |
-| `postcode_compact` | text | yes | Postcode with spaces removed. |
-| `town` | text | yes | Town or city. |
-| `local_authority_name` | text | yes | Local authority name for the postcode. |
-| `local_authority_code` | text | yes | ONS local authority code. |
-| `county_name` | text | yes | County name. Filled for England. |
-| `county_code` | text | yes | ONS county code. Filled for England. |
-| `region_name` | text | yes | Region name. Filled for England. |
-| `region_code` | text | yes | ONS region code. Filled for England. |
-| `health_area_name` | text | yes | Integrated care board, health board, or HSC trust area. |
-| `health_area_code` | text | yes | Code that identifies the health area in entity_id. |
-| `health_area_ods_code` | text | yes | Organisation Data Service code for the health area, when there is one. |
-| `health_area_type` | text | yes | icb, health_board, or hsc_trust. |
-| `country_name` | text | yes | England, Wales, Scotland, or Northern Ireland. |
-| `nhs_code` | text | yes | Site code from the Organisation Data Service or Public Health Scotland. See nhs_code_system. |
-| `regulator` | text | yes | Care Quality Commission, CIW, Care Inspectorate, or RQIA. |
-| `regulator_id` | text | yes | Location id on that register. |
-| `service_type` | text | yes | hospital, care home, gp, home care, or other. |
-| `source` | text | yes | Register the row came from. ods+cqc means the England records were combined. |
-| `valid_from` | date | yes | Start date from the source, where the publisher gives one. |
-| `valid_to` | date | yes | End date. Current sites are open, so this is empty. |
-| `nhs_code_system` | text | yes | ods, phs_hospital, or phs_practice. Empty when nhs_code is empty. |
-| `regulator_id_system` | text | yes | cqc_location, ciw_service, care_inspectorate_service, or rqia_service. |
-| `location_id_basis` | text | no | Namespace hashed into location_id: ods, cqc, phs, ciw, care_inspectorate, rqia, or hsc_seed. |
-| `health_area_source` | text | yes | source_record, ons_postcode, or ods_icb_code. |
-| `match_string` | text | no | Upper-case keywords for discovery. Names, parent, town, postcode and codes, with punctuation and common words removed. |
+## source_relationship
 
-### `search_entity.csv`
+Endpoint observations must identify the stated endpoint and edition. Native instances and field buckets have different identity rules.
 
-One selectable place: a country, region, county, local authority, health area, postcode, provider, or site. Key: `entity_id`.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| assertion_id | T! |  |  |
+| source_edition_id | T! | source_edition |  |
+| subject_record_id | T! | source_record |  |
+| target_record_id | T! | source_record |  |
+| subject_observation_id | T? | source_observation |  |
+| target_observation_id | T? | source_observation |  |
+| native_relationship_id | T? |  |  |
+| assertion_comparison_key | T! |  |  |
+| assertion_comparison_scheme | T! |  | native-instance-1, endpoint-field-bucket-1 |
+| source_field_key | T? |  |  |
+| source_field | T! |  |  |
+| native_relation_code | T? |  |  |
+| native_relation_label | T? |  |  |
+| native_status | T? |  |  |
+| assertion_state | T! |  | active, inactive, unknown |
+| state_basis | T! |  | explicit, product_scope, not_supplied |
+| target_role_code | T? |  |  |
+| target_role_instance_id | T? |  |  |
+| legal_start_date | D? |  |  |
+| legal_end_date | D? |  |  |
+| operational_start_date | D? |  |  |
+| operational_end_date | D? |  |  |
+| source_locator | T! |  |  |
+| interpretation_kind | T! |  | operator_of_source_record, registered_provider_of_source_record, commissioner_of_source_record, geography_of_source_record, directed_by, subdivision_of, other |
+| interpretation_rule | T! |  |  |
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `entity_id` | text | no | Stable entity key. Site keys are site: followed by location_id, not the location_id alone. |
-| `entity_type` | text | no | country, region, county, local_authority, icb, health_board, hsc_trust, postcode, provider, or site. |
-| `name` | text | no | Display name. Where source rows disagree, the most frequent name is used and the lowest name breaks a tie. |
-| `code` | text | yes | Code shown for the entity. A health area prefers the Organisation Data Service code when it has one. |
-| `code_system` | text | yes | Issuing system of code. Empty for a country, which has no code. |
-| `search_text` | text | yes | Upper-case text used by the location search. |
-| `entity_subtype` | text | yes | Provider classification. Empty when the entity is not a provider. unknown when it is a provider and the source does not classify it. |
-| `entity_subtype_source` | text | yes | Reference that supplied the subtype. Empty when the entity is not a provider, or when the subtype is unknown. |
-| `location_id` | text | yes | Set only for a site entity. This is the join to location. It is not equal to entity_id. |
-| `site_count` | integer | no | Current sites linked to the entity. Zero means an NHS organisation with no current site. |
+## location_group
 
-### `entity_site.csv`
 
-One current link between an entity and a site. Key: `entity_id`, `location_id`.
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `entity_id` | text | no | Entity key. |
-| `location_id` | text | no | Site key. |
-| `membership_type` | text | no | self, provider, postcode, geography, or health_area. |
-| `membership_source` | text | no | Provider links use the site source: ods, ods+cqc, cqc, phs, ciw, care_inspectorate, rqia, or hsc. Other links use ons_postcode, country_fallback, source_record, ods_icb_code, site_record, or location. |
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| location_group_id | T! |  |  |
+| display_name | T! |  |  |
+| grouping_name_normalised | T? |  |  |
+| grouping_postcode_compact | T? |  |  |
+| display_postcode | T? |  |  |
+| grouping_source_name_id | T? | source_name |  |
+| grouping_source_address_id | T? | source_address |  |
+| group_kind | T! |  | suggested_exact_group, source_linked_unit, source_singleton |
+| resolution_status | T! |  | suggested |
+| fallback_reason | T? |  | missing_name, missing_postcode, invalid_postcode, no_complete_pair |
+| grouping_key_scheme | T! |  | location-name-postcode-1, location-source-fallback-1 |
+| grouping_method_version | T! |  |  |
+| source_preference_version | T! |  |  |
+| member_record_count | I! |  |  |
+| member_set_fingerprint | T! |  |  |
+| member_set_fingerprint_scheme | T! |  | source-record-set-1 |
 
-### `entity_alias.csv`
+## location_record
 
-One name for one entity from one source. Key: `alias_id`.
+Exactly one mapping per eligible member. Unit and representative name and address claims must be owned by one observation.
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `alias_id` | text | no | md5 of entity_id, alias_type, source and the original text. |
-| `entity_id` | text | no | Entity key. |
-| `alias_text` | text | no | Name as recorded. Commas, quotes and line breaks are preserved. |
-| `alias_normalised` | text | yes | name-norm-1 form. Empty when normalisation removes the whole value. |
-| `alias_type` | text | no | preferred, alternative, ods_name, brand, known_as, or address_name. |
-| `is_preferred` | boolean | no | True for the one display name of the entity. |
-| `source` | text | no | Register or reference that supplied this text. |
-| `source_record_key` | text | yes | Source record key when the register has one. |
-| `normalisation_status` | text | no | ok, or empty_after_normalisation. |
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| location_record_id | T! |  |  |
+| location_group_id | T! | location_group |  |
+| source_record_id | T! | source_record |  |
+| selected_observation_id | T! | source_observation |  |
+| unit_anchor_record_id | T! | source_record |  |
+| unit_source_name_id | T? | source_name |  |
+| unit_source_address_id | T? | source_address |  |
+| mapping_kind | T! |  | selection_member |
+| mapping_basis | T! |  | source_singleton, source_cross_reference, legacy_validated_cross_reference, exact_name_postcode |
+| method_version | T! |  |  |
 
-### `entity_identifier.csv`
+## organisation
 
-One source identifier for one entity. Key: `entity_id`, `identifier_system`, `identifier_value`, `source`.
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `entity_id` | text | no | Entity key. |
-| `identifier_system` | text | no | Issuing system. See the identifier systems list. |
-| `identifier_value` | text | no | Value as text, including any leading zeros. |
-| `identifier_origin` | text | no | source_assigned, manually_maintained, or derived. |
-| `identifier_role` | text | no | primary when this value governs the entity key, otherwise additional. |
-| `source` | text | no | Register or reference this value was taken from. |
 
-### `identity_changes.csv`
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| organisation_id | T! |  |  |
+| organisation_name | T! |  |  |
+| name_basis | T! |  | source_name, identifier_fallback |
+| preferred_source_name_id | T? | source_name |  |
+| anchor_record_id | T! | source_record |  |
+| organisation_kind | T! |  | public_nhs, statutory_other, legal_provider, operational_provider, unknown |
+| identity_status | T! |  | source_specific, conformed, unresolved_endpoint |
+| organisation_name_group_key | T? |  |  |
+| conformance_method_version | T! |  |  |
+| member_set_fingerprint | T! |  |  |
+| member_set_fingerprint_scheme | T! |  | source-record-set-1 |
 
-One identifier and one site it points at, where the site key changed or the identifier is ambiguous. Key: `change`, `identifier_system`, `identifier_value`, `previous_location_id`, `location_id`.
+## organisation_record
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `change` | text | no | transition when both site keys are filled. unresolved when the identifier points at more than one site; each of those sites is its own row and only one site key is filled. |
-| `identifier_system` | text | no | Comparable identifier system. |
-| `identifier_value` | text | no | Identifier value. |
-| `previous_location_id` | text | yes | Site key in the previous release. Empty when this unresolved row is a site only in this release. |
-| `location_id` | text | yes | Site key in this release. Empty when this unresolved row is a site only in the previous release. |
+Exactly one mapping for each observed or supported referenced organisation.
 
-### `entity_changes.csv`
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| organisation_record_id | T! |  |  |
+| organisation_id | T! | organisation |  |
+| source_record_id | T! | source_record |  |
+| mapping_basis | T! |  | native_identity, qualified_identifier, verified_cross_reference, exact_name_address, derived_endpoint |
+| evidence_key | T? |  |  |
+| method_version | T! |  |  |
 
-One added, removed, or renamed site or entity, or one added or removed membership. A site whose key changed is a transition in identity_changes, not an added site and a removed site. Key: `record_type`, `change`, `record_id`.
+## search_entity
 
-| Column | Type | Nullable | Meaning |
-| --- | --- | --- | --- |
-| `record_type` | text | no | site, entity, or membership. |
-| `change` | text | no | added, removed, or renamed. |
-| `record_id` | text | no | location_id, entity_id, or entity_id and location_id joined with a vertical bar. |
-| `previous_value` | text | yes | Previous display name, for a rename. |
-| `current_value` | text | yes | Current display name, for a rename. |
+Qualified display codes and exactly one preferred alias. Counts include distinct currently eligible groups.
 
-## Build manifest
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| entity_id | T! |  |  |
+| entity_type | T! |  | organisation, location_group, postcode, country, region, county, local_authority, icb, health_board, hsc_trust_area |
+| display_name | T! |  |  |
+| organisation_id | T? | organisation |  |
+| location_group_id | T? | location_group |  |
+| code | T? |  |  |
+| code_system | T? |  |  |
+| entity_subtype | T? |  |  |
+| search_text | T! |  |  |
+| location_group_count | I! |  |  |
 
-`manifest.json` describes one build. `schema_version` is this interface. `contract_sha256` hashes the output filenames, keys and columns, so a shape change is visible even when the schema version is unchanged. `build_id` identifies one produced dataset and starts with the UTC build time. `built_at` is when the tables were produced. `commit` is the git commit. `worktree_dirty` is true when that commit had uncommitted changes; a release built from a clean checkout is false. `data_scope` is `current`. `build_status` is `normal`, `degraded`, `partial`, `sample` or `fixture`. `data_fingerprint` hashes the five reference CSV checksums, so a new build time with the same fingerprint means those rows did not change.
+## entity_alias
 
-`outputs` lists the files inside the zip. Each table entry has its filename, row count, byte size, SHA-256, grain, keys, ordered `columns` (`name`, `type`, `nullable`) and a `nulls` count per column. An empty value is unknown. A column this contract does not list is not in the file. `parquet` lists the Parquet files published beside the zip. Those files are not inside the zip.
+A native claim must belong to the declared entity or member. Derived aliases require a versioned rule.
 
-The column definitions in the zip are `data_dictionary.md`.
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| alias_id | T! |  |  |
+| entity_id | T! | search_entity |  |
+| alias_text | T! |  |  |
+| alias_normalised | T? |  |  |
+| alias_scope | T! |  | entity, member_record |
+| source_record_id | T? | source_record |  |
+| source_name_id | T? | source_name |  |
+| is_preferred | B! |  |  |
+| derivation_rule | T? |  |  |
 
-## CSV
+## entity_identifier
 
-UTF-8 without a byte order mark. Comma separator. Fields that contain a comma, quote, or line break are wrapped in double quotes, and a quote inside a field is doubled. Line endings are line feeds. An empty field is null. Dates are `YYYY-MM-DD`. Rows are sorted by the key columns.
+Preserve qualified native issuer and owner. An unbacked identifier requires a versioned derivation.
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| entity_identifier_id | T! |  |  |
+| entity_id | T! | search_entity |  |
+| identifier_system | T! |  |  |
+| identifier_value | T! |  |  |
+| identifier_scope | T! |  | entity, member_record |
+| source_record_id | T? | source_record |  |
+| source_identifier_id | T? | source_identifier |  |
+| identifier_origin | T! |  | source_assigned, manually_maintained, derived |
+| derivation_rule | T? |  |  |
+
+## entity_location
+
+A qualified route binds the member to its assertion, address, lookup edition or selected observation. Eligibility requires current and usable evidence.
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| entity_location_id | T! |  |  |
+| entity_id | T! | search_entity |  |
+| location_group_id | T! | location_group |  |
+| association_type | T! |  | self, organisation_assertion, geography, postcode |
+| relation_kind | T! |  | self, operator_of_source_record, registered_provider_of_source_record, commissioner_of_source_record, geography_of_source_record, directed_by, subdivision_of, other |
+| assertion_id | T? | source_relationship |  |
+| source_record_id | T? | source_record |  |
+| source_address_id | T? | source_address |  |
+| lookup_source_edition_id | T? | source_edition |  |
+| evidence_observation_id | T? | source_observation |  |
+| association_evidence_key | T! |  |  |
+| extent | T! |  | self, source_record, geography |
+| derivation_rule | T! |  |  |
+| association_state | T! |  | current, historical, future, unknown, conflicted |
+| eligibility_basis | T! |  | explicit_current, active_register_scope, maintained_snapshot, explicit_ended, not_yet_effective, no_current_evidence, conflicting_evidence, stale_input, self, source_geography, postcode_lookup, source_country, product_country |
+| current_eligible | B! |  |  |
+| evaluation_date | D! |  |  |
+| freshness_state | T! |  | fresh, cached_usable, stale, maintained_snapshot, unknown |
+| geography_basis | T? |  | source_area, postcode_lookup, source_country, product_country |
+
+## identity_changes
+
+The preceding build and current build bind structural candidates and field trails.
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| identity_change_id | T! |  |  |
+| previous_build_id | T? |  |  |
+| build_id | T! |  |  |
+| entity_kind | T! |  | location_group, organisation |
+| previous_entity_id | T? |  |  |
+| entity_id | T? |  |  |
+| change_kind | T! |  | unchanged_key, membership_changed, rekey_candidate, split_candidate, consolidation_candidate, field_value_changed, added, absent |
+| evidence_source_record_id | T? |  |  |
+| evidence_source_field_key | T? |  |  |
+| interpretation_status | T! |  | structural_only |
+| change_reason | T! |  | unchanged, new_higher_ranked_anchor, anchor_absent, grouping_name_changed, grouping_postcode_changed, grouping_rule_changed, membership_changed, provider_text_changed, fallback_became_usable, fallback_became_unusable, introduced, absent, unresolved_overlap |
+| scope_comparison | T! |  | same_member_set, changed_member_set, ambiguous_overlap, not_comparable |
+
+## entity_changes
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| entity_change_id | T! |  |  |
+| previous_build_id | T? |  |  |
+| build_id | T! |  |  |
+| record_type | T! |  | organisation, location_group, source_record, assertion, assertion_field, mapping, geography |
+| record_id | T! |  |  |
+| change_kind | T! |  | added, absent, attributes_changed, membership_changed, provenance_changed, rule_changed |
+| previous_fingerprint | T? |  |  |
+| fingerprint | T? |  |  |
+| change_reason | T! |  | native_fact_changed, provider_text_changed, classification_changed, lookup_changed, eligibility_changed, membership_changed, provenance_changed, rule_changed, introduced, absent |
+
+## resolution_decision
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| resolution_decision_id | T! |  |  |
+| decision_kind | T! |  | location_identity_link, organisation_identity_link, location_group_assignment |
+| left_record_id | T! | source_record |  |
+| right_record_id | T? | source_record |  |
+| location_group_id | T? | location_group |  |
+| decision_outcome | T! |  | accepted, rejected, ambiguous, withheld |
+| rule_version | T! |  |  |
+| reason_code | T! |  | explicit_cross_reference, legacy_validated_cross_reference, qualified_identifier, exact_name_address, exact_name_postcode, unusable_grouping_key, ambiguous_target, incompatible_grain, conflicting_identifier, insufficient_evidence, component_conflict |
+| decision_group_key | T? |  |  |
+
+## resolution_evidence
+
+Evidence table and ID bind a valid decision side or tested component.
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| resolution_evidence_id | T! |  |  |
+| resolution_decision_id | T! | resolution_decision |  |
+| evidence_side | T! |  | left, right, component |
+| evidence_role | T! |  | identity_claim, chosen_name, chosen_address, supporting_assertion, conflicting_claim, classification, component_member |
+| evidence_table | T! |  | source_record, source_observation, source_name, source_identifier, source_address, source_attribute, source_relationship |
+| evidence_id | T! |  |  |
+
+## reference-term-1
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| reference_term_id | T! |  |  |
+| reference_build_id | T! |  |  |
+| term_kind | T! |  |  |
+| evidence_scope | T! |  |  |
+| entity_id | T? |  |  |
+| location_group_id | T? |  |  |
+| organisation_id | T? |  |  |
+| source_record_id | T? |  |  |
+| source_observation_id | T? |  |  |
+| claim_table | T? |  |  |
+| claim_id | T? |  |  |
+| entity_location_id | T? |  |  |
+| source_projection_table | T! |  |  |
+| source_projection_id | T! |  |  |
+| source_projection_field | T! |  |  |
+| term_text | T! |  |  |
+| term_normalised | T? |  |  |
+| identifier_system | T? |  |  |
+| normalisation_version | T! |  |  |
+| derivation_rule | T? |  |  |
+| current_eligible | B! |  |  |
+| is_historical | B! |  |  |
+| match_input_fingerprint | T! |  |  |
+| match_input_fingerprint_scheme | T! |  |  |
+
+## group-export-1
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| reference_build_id | T! |  |  |
+| location_group_id | T! |  |  |
+| display_name | T! |  |  |
+| display_address | T? |  |  |
+| display_town | T? |  |  |
+| display_postcode | T? |  |  |
+| grouping_postcode_compact | T? |  |  |
+| country_names | T? |  |  |
+| service_categories | T? |  |  |
+| member_record_count | I! |  |  |
+| identifier_unit_count | I! |  |  |
+| associated_organisations | T? |  |  |
+| qualified_identifiers | T? |  |  |
+| geographies | T? |  |  |
+| member_set_fingerprint | T! |  |  |
+| match_string | T! |  |  |
+| keyword_recipe_version | T! |  |  |
+| stopword_policy_version | T! |  |  |
+
+## group-member-detail-1
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| reference_build_id | T! |  |  |
+| location_group_id | T! |  |  |
+| source_record_id | T? |  |  |
+| source_observation_id | T? |  |  |
+| detail_kind | T! |  |  |
+| evidence_table | T? |  | source_record, source_observation, source_name, source_identifier, source_address, source_attribute, source_relationship |
+| evidence_id | T? |  |  |
+| native_label | T? |  |  |
+| value_text | T! |  |  |
+| identifier_system | T? |  |  |
+| organisation_id | T? |  |  |
+| relation_kind | T? |  | self, operator_of_source_record, registered_provider_of_source_record, commissioner_of_source_record, geography_of_source_record, directed_by, subdivision_of, other |
+| current_eligible | B! |  |  |
+| derivation_rule | T? |  |  |
+
+## member-filter-1
+
+
+
+| Field | Type | References | Allowed values |
+|---|---|---|---|
+| reference_build_id | T! |  |  |
+| location_group_id | T! |  |  |
+| source_record_id | T! |  |  |
+| source_observation_id | T! |  |  |
+| facet | T! |  |  |
+| facet_value | T! |  |  |
+| term_text | T! |  |  |
+| evidence_table | T! |  | source_record, source_observation, source_name, source_identifier, source_address, source_attribute, source_relationship |
+| evidence_id | T! |  |  |
+| address_id | T? |  |  |
+| term_normalised | T? |  |  |

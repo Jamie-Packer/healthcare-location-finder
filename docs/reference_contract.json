@@ -1,0 +1,2410 @@
+{
+  "schema_version": "2.0.0",
+  "tables": [
+    {
+      "name": "source_edition",
+      "csv": "source_edition.csv",
+      "parquet": "source_edition.parquet",
+      "primary_key": [
+        "source_edition_id"
+      ],
+      "columns": [
+        {
+          "name": "source_edition_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_product_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "projection_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "publisher",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_url",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "content_sha256",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "published_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "effective_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_format",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "csv",
+            "ods",
+            "xlsx",
+            "json",
+            "parquet",
+            "maintained_csv"
+          ]
+        },
+        {
+          "name": "licence_url",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {}
+    },
+    {
+      "name": "source_record",
+      "csv": "source_record.csv",
+      "parquet": "source_record.parquet",
+      "primary_key": [
+        "source_record_id"
+      ],
+      "columns": [
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "record_namespace",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "native_identifier",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "canonical_identifier",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "identity_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "native",
+            "derived_endpoint"
+          ]
+        },
+        {
+          "name": "anchor_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "derived_identity_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "anchor_record_id": "source_record"
+      }
+    },
+    {
+      "name": "source_observation",
+      "csv": "source_observation.csv",
+      "parquet": "source_observation.parquet",
+      "primary_key": [
+        "source_observation_id"
+      ],
+      "columns": [
+        {
+          "name": "source_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_edition_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "observation_origin",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "independent_record",
+            "embedded_endpoint"
+          ]
+        },
+        {
+          "name": "source_locator",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "occurrence_count",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "record_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "organisation",
+            "site",
+            "service",
+            "practice",
+            "service_base",
+            "geography",
+            "unknown"
+          ]
+        },
+        {
+          "name": "native_class_code",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "native_class_label",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "native_status",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "record_state",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "active",
+            "inactive",
+            "unknown"
+          ]
+        },
+        {
+          "name": "state_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "explicit",
+            "product_scope",
+            "not_supplied"
+          ]
+        },
+        {
+          "name": "legal_start_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "legal_end_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "operational_start_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "operational_end_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "registration_start_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "registration_end_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_updated_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "service_category",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": [
+            "hospital",
+            "gp",
+            "care_home",
+            "home_care",
+            "other"
+          ]
+        },
+        {
+          "name": "service_category_rule",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "source_record_id": "source_record",
+        "source_edition_id": "source_edition"
+      }
+    },
+    {
+      "name": "source_name",
+      "csv": "source_name.csv",
+      "parquet": "source_name.parquet",
+      "primary_key": [
+        "source_name_id"
+      ],
+      "columns": [
+        {
+          "name": "source_name_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_field",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "name_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "primary",
+            "alternative",
+            "brand",
+            "known_as",
+            "other"
+          ]
+        },
+        {
+          "name": "ordinal",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "name_text",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "name_normalised",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "normalisation_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "source_observation_id": "source_observation"
+      }
+    },
+    {
+      "name": "source_identifier",
+      "csv": "source_identifier.csv",
+      "parquet": "source_identifier.parquet",
+      "primary_key": [
+        "source_identifier_id"
+      ],
+      "columns": [
+        {
+          "name": "source_identifier_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_field",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_system",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_value",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_canonical",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_role",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "native_id",
+            "same_record_cross_reference",
+            "legal_registration",
+            "other"
+          ]
+        },
+        {
+          "name": "claim_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_asserted",
+            "validated_source_rule"
+          ]
+        },
+        {
+          "name": "rule_version",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "source_observation_id": "source_observation"
+      }
+    },
+    {
+      "name": "source_address",
+      "csv": "source_address.csv",
+      "parquet": "source_address.parquet",
+      "primary_key": [
+        "source_address_id"
+      ],
+      "columns": [
+        {
+          "name": "source_address_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_field",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "address_role",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "provider_contact",
+            "provider_registered",
+            "service_location",
+            "service_base",
+            "other_service_location",
+            "unspecified"
+          ]
+        },
+        {
+          "name": "ordinal",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "address_line_1",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "address_line_2",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "address_line_3",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "town",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "postcode",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "postcode_compact",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "postcode_status",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "usable_shape",
+            "invalid",
+            "missing"
+          ]
+        },
+        {
+          "name": "country_name",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "uprn",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "address_text",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "postcode_lookup_outcome",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "current",
+            "terminated",
+            "unmatched",
+            "invalid",
+            "missing",
+            "not_attempted"
+          ]
+        },
+        {
+          "name": "postcode_lookup_source_edition_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "postcode_lookup_rule",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "source_observation_id": "source_observation",
+        "postcode_lookup_source_edition_id": "source_edition"
+      }
+    },
+    {
+      "name": "source_attribute",
+      "csv": "source_attribute.csv",
+      "parquet": "source_attribute.parquet",
+      "primary_key": [
+        "source_attribute_id"
+      ],
+      "columns": [
+        {
+          "name": "source_attribute_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_field",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "attribute_key",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "ordinal",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "value_type",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "text",
+            "code",
+            "date",
+            "datetime",
+            "integer",
+            "decimal",
+            "boolean",
+            "reference"
+          ]
+        },
+        {
+          "name": "value_text",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "value_presence",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "value",
+            "supplied_blank"
+          ]
+        }
+      ],
+      "references": {
+        "source_observation_id": "source_observation"
+      }
+    },
+    {
+      "name": "source_relationship",
+      "csv": "source_relationship.csv",
+      "parquet": "source_relationship.parquet",
+      "primary_key": [
+        "assertion_id"
+      ],
+      "columns": [
+        {
+          "name": "assertion_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_edition_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "subject_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "target_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "subject_observation_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "target_observation_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "native_relationship_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "assertion_comparison_key",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "assertion_comparison_scheme",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "native-instance-1",
+            "endpoint-field-bucket-1"
+          ]
+        },
+        {
+          "name": "source_field_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_field",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "native_relation_code",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "native_relation_label",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "native_status",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "assertion_state",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "active",
+            "inactive",
+            "unknown"
+          ]
+        },
+        {
+          "name": "state_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "explicit",
+            "product_scope",
+            "not_supplied"
+          ]
+        },
+        {
+          "name": "target_role_code",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "target_role_instance_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "legal_start_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "legal_end_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "operational_start_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "operational_end_date",
+          "type": "DATE",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_locator",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "interpretation_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "operator_of_source_record",
+            "registered_provider_of_source_record",
+            "commissioner_of_source_record",
+            "geography_of_source_record",
+            "directed_by",
+            "subdivision_of",
+            "other"
+          ]
+        },
+        {
+          "name": "interpretation_rule",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "source_edition_id": "source_edition",
+        "subject_record_id": "source_record",
+        "target_record_id": "source_record",
+        "subject_observation_id": "source_observation",
+        "target_observation_id": "source_observation"
+      }
+    },
+    {
+      "name": "location_group",
+      "csv": "location_group.csv",
+      "parquet": "location_group.parquet",
+      "primary_key": [
+        "location_group_id"
+      ],
+      "columns": [
+        {
+          "name": "location_group_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "display_name",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "grouping_name_normalised",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "grouping_postcode_compact",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "display_postcode",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "grouping_source_name_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "grouping_source_address_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "group_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "suggested_exact_group",
+            "source_linked_unit",
+            "source_singleton"
+          ]
+        },
+        {
+          "name": "resolution_status",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "suggested"
+          ]
+        },
+        {
+          "name": "fallback_reason",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": [
+            "missing_name",
+            "missing_postcode",
+            "invalid_postcode",
+            "no_complete_pair"
+          ]
+        },
+        {
+          "name": "grouping_key_scheme",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "location-name-postcode-1",
+            "location-source-fallback-1"
+          ]
+        },
+        {
+          "name": "grouping_method_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_preference_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "member_record_count",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "member_set_fingerprint",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "member_set_fingerprint_scheme",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source-record-set-1"
+          ]
+        }
+      ],
+      "references": {
+        "grouping_source_name_id": "source_name",
+        "grouping_source_address_id": "source_address"
+      }
+    },
+    {
+      "name": "location_record",
+      "csv": "location_record.csv",
+      "parquet": "location_record.parquet",
+      "primary_key": [
+        "location_record_id"
+      ],
+      "columns": [
+        {
+          "name": "location_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "location_group_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "selected_observation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "unit_anchor_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "unit_source_name_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "unit_source_address_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "mapping_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "selection_member"
+          ]
+        },
+        {
+          "name": "mapping_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_singleton",
+            "source_cross_reference",
+            "legacy_validated_cross_reference",
+            "exact_name_postcode"
+          ]
+        },
+        {
+          "name": "method_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "location_group_id": "location_group",
+        "source_record_id": "source_record",
+        "selected_observation_id": "source_observation",
+        "unit_anchor_record_id": "source_record",
+        "unit_source_name_id": "source_name",
+        "unit_source_address_id": "source_address"
+      }
+    },
+    {
+      "name": "organisation",
+      "csv": "organisation.csv",
+      "parquet": "organisation.parquet",
+      "primary_key": [
+        "organisation_id"
+      ],
+      "columns": [
+        {
+          "name": "organisation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "organisation_name",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "name_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_name",
+            "identifier_fallback"
+          ]
+        },
+        {
+          "name": "preferred_source_name_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "anchor_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "organisation_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "public_nhs",
+            "statutory_other",
+            "legal_provider",
+            "operational_provider",
+            "unknown"
+          ]
+        },
+        {
+          "name": "identity_status",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_specific",
+            "conformed",
+            "unresolved_endpoint"
+          ]
+        },
+        {
+          "name": "organisation_name_group_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "conformance_method_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "member_set_fingerprint",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "member_set_fingerprint_scheme",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source-record-set-1"
+          ]
+        }
+      ],
+      "references": {
+        "preferred_source_name_id": "source_name",
+        "anchor_record_id": "source_record"
+      }
+    },
+    {
+      "name": "organisation_record",
+      "csv": "organisation_record.csv",
+      "parquet": "organisation_record.parquet",
+      "primary_key": [
+        "organisation_record_id"
+      ],
+      "columns": [
+        {
+          "name": "organisation_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "organisation_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "mapping_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "native_identity",
+            "qualified_identifier",
+            "verified_cross_reference",
+            "exact_name_address",
+            "derived_endpoint"
+          ]
+        },
+        {
+          "name": "evidence_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "method_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "organisation_id": "organisation",
+        "source_record_id": "source_record"
+      }
+    },
+    {
+      "name": "search_entity",
+      "csv": "search_entity.csv",
+      "parquet": "search_entity.parquet",
+      "primary_key": [
+        "entity_id"
+      ],
+      "columns": [
+        {
+          "name": "entity_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_type",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "organisation",
+            "location_group",
+            "postcode",
+            "country",
+            "region",
+            "county",
+            "local_authority",
+            "icb",
+            "health_board",
+            "hsc_trust_area"
+          ]
+        },
+        {
+          "name": "display_name",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "organisation_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "location_group_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "code",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "code_system",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_subtype",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "search_text",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "location_group_count",
+          "type": "BIGINT",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "organisation_id": "organisation",
+        "location_group_id": "location_group"
+      }
+    },
+    {
+      "name": "entity_alias",
+      "csv": "entity_alias.csv",
+      "parquet": "entity_alias.parquet",
+      "primary_key": [
+        "alias_id"
+      ],
+      "columns": [
+        {
+          "name": "alias_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "alias_text",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "alias_normalised",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "alias_scope",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "entity",
+            "member_record"
+          ]
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_name_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "is_preferred",
+          "type": "BOOLEAN",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "derivation_rule",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "entity_id": "search_entity",
+        "source_record_id": "source_record",
+        "source_name_id": "source_name"
+      }
+    },
+    {
+      "name": "entity_identifier",
+      "csv": "entity_identifier.csv",
+      "parquet": "entity_identifier.parquet",
+      "primary_key": [
+        "entity_identifier_id"
+      ],
+      "columns": [
+        {
+          "name": "entity_identifier_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_system",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_value",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_scope",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "entity",
+            "member_record"
+          ]
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_identifier_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "identifier_origin",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_assigned",
+            "manually_maintained",
+            "derived"
+          ]
+        },
+        {
+          "name": "derivation_rule",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "entity_id": "search_entity",
+        "source_record_id": "source_record",
+        "source_identifier_id": "source_identifier"
+      }
+    },
+    {
+      "name": "entity_location",
+      "csv": "entity_location.csv",
+      "parquet": "entity_location.parquet",
+      "primary_key": [
+        "entity_location_id"
+      ],
+      "columns": [
+        {
+          "name": "entity_location_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "location_group_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "association_type",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "self",
+            "organisation_assertion",
+            "geography",
+            "postcode"
+          ]
+        },
+        {
+          "name": "relation_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "self",
+            "operator_of_source_record",
+            "registered_provider_of_source_record",
+            "commissioner_of_source_record",
+            "geography_of_source_record",
+            "directed_by",
+            "subdivision_of",
+            "other"
+          ]
+        },
+        {
+          "name": "assertion_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "source_address_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "lookup_source_edition_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "evidence_observation_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "association_evidence_key",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "extent",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "self",
+            "source_record",
+            "geography"
+          ]
+        },
+        {
+          "name": "derivation_rule",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "association_state",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "current",
+            "historical",
+            "future",
+            "unknown",
+            "conflicted"
+          ]
+        },
+        {
+          "name": "eligibility_basis",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "explicit_current",
+            "active_register_scope",
+            "maintained_snapshot",
+            "explicit_ended",
+            "not_yet_effective",
+            "no_current_evidence",
+            "conflicting_evidence",
+            "stale_input",
+            "self",
+            "source_geography",
+            "postcode_lookup",
+            "source_country",
+            "product_country"
+          ]
+        },
+        {
+          "name": "current_eligible",
+          "type": "BOOLEAN",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "evaluation_date",
+          "type": "DATE",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "freshness_state",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "fresh",
+            "cached_usable",
+            "stale",
+            "maintained_snapshot",
+            "unknown"
+          ]
+        },
+        {
+          "name": "geography_basis",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": [
+            "source_area",
+            "postcode_lookup",
+            "source_country",
+            "product_country"
+          ]
+        }
+      ],
+      "references": {
+        "entity_id": "search_entity",
+        "location_group_id": "location_group",
+        "assertion_id": "source_relationship",
+        "source_record_id": "source_record",
+        "source_address_id": "source_address",
+        "lookup_source_edition_id": "source_edition",
+        "evidence_observation_id": "source_observation"
+      }
+    },
+    {
+      "name": "identity_changes",
+      "csv": "identity_changes.csv",
+      "parquet": "identity_changes.parquet",
+      "primary_key": [
+        "identity_change_id"
+      ],
+      "columns": [
+        {
+          "name": "identity_change_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "previous_build_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "build_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "location_group",
+            "organisation"
+          ]
+        },
+        {
+          "name": "previous_entity_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "entity_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "change_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "unchanged_key",
+            "membership_changed",
+            "rekey_candidate",
+            "split_candidate",
+            "consolidation_candidate",
+            "field_value_changed",
+            "added",
+            "absent"
+          ]
+        },
+        {
+          "name": "evidence_source_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "evidence_source_field_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "interpretation_status",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "structural_only"
+          ]
+        },
+        {
+          "name": "change_reason",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "unchanged",
+            "new_higher_ranked_anchor",
+            "anchor_absent",
+            "grouping_name_changed",
+            "grouping_postcode_changed",
+            "grouping_rule_changed",
+            "membership_changed",
+            "provider_text_changed",
+            "fallback_became_usable",
+            "fallback_became_unusable",
+            "introduced",
+            "absent",
+            "unresolved_overlap"
+          ]
+        },
+        {
+          "name": "scope_comparison",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "same_member_set",
+            "changed_member_set",
+            "ambiguous_overlap",
+            "not_comparable"
+          ]
+        }
+      ],
+      "references": {}
+    },
+    {
+      "name": "entity_changes",
+      "csv": "entity_changes.csv",
+      "parquet": "entity_changes.parquet",
+      "primary_key": [
+        "entity_change_id"
+      ],
+      "columns": [
+        {
+          "name": "entity_change_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "previous_build_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "build_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "record_type",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "organisation",
+            "location_group",
+            "source_record",
+            "assertion",
+            "assertion_field",
+            "mapping",
+            "geography"
+          ]
+        },
+        {
+          "name": "record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "change_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "added",
+            "absent",
+            "attributes_changed",
+            "membership_changed",
+            "provenance_changed",
+            "rule_changed"
+          ]
+        },
+        {
+          "name": "previous_fingerprint",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "fingerprint",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "change_reason",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "native_fact_changed",
+            "provider_text_changed",
+            "classification_changed",
+            "lookup_changed",
+            "eligibility_changed",
+            "membership_changed",
+            "provenance_changed",
+            "rule_changed",
+            "introduced",
+            "absent"
+          ]
+        }
+      ],
+      "references": {}
+    },
+    {
+      "name": "resolution_decision",
+      "csv": "resolution_decision.csv",
+      "parquet": "resolution_decision.parquet",
+      "primary_key": [
+        "resolution_decision_id"
+      ],
+      "columns": [
+        {
+          "name": "resolution_decision_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "decision_kind",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "location_identity_link",
+            "organisation_identity_link",
+            "location_group_assignment"
+          ]
+        },
+        {
+          "name": "left_record_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "right_record_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "location_group_id",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        },
+        {
+          "name": "decision_outcome",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "accepted",
+            "rejected",
+            "ambiguous",
+            "withheld"
+          ]
+        },
+        {
+          "name": "rule_version",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "reason_code",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "explicit_cross_reference",
+            "legacy_validated_cross_reference",
+            "qualified_identifier",
+            "exact_name_address",
+            "exact_name_postcode",
+            "unusable_grouping_key",
+            "ambiguous_target",
+            "incompatible_grain",
+            "conflicting_identifier",
+            "insufficient_evidence",
+            "component_conflict"
+          ]
+        },
+        {
+          "name": "decision_group_key",
+          "type": "VARCHAR",
+          "nullable": true,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "left_record_id": "source_record",
+        "right_record_id": "source_record",
+        "location_group_id": "location_group"
+      }
+    },
+    {
+      "name": "resolution_evidence",
+      "csv": "resolution_evidence.csv",
+      "parquet": "resolution_evidence.parquet",
+      "primary_key": [
+        "resolution_evidence_id"
+      ],
+      "columns": [
+        {
+          "name": "resolution_evidence_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "resolution_decision_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        },
+        {
+          "name": "evidence_side",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "left",
+            "right",
+            "component"
+          ]
+        },
+        {
+          "name": "evidence_role",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "identity_claim",
+            "chosen_name",
+            "chosen_address",
+            "supporting_assertion",
+            "conflicting_claim",
+            "classification",
+            "component_member"
+          ]
+        },
+        {
+          "name": "evidence_table",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": [
+            "source_record",
+            "source_observation",
+            "source_name",
+            "source_identifier",
+            "source_address",
+            "source_attribute",
+            "source_relationship"
+          ]
+        },
+        {
+          "name": "evidence_id",
+          "type": "VARCHAR",
+          "nullable": false,
+          "allowed_values": []
+        }
+      ],
+      "references": {
+        "resolution_decision_id": "resolution_decision"
+      }
+    }
+  ],
+  "interfaces": [
+    {
+      "name": "reference_term",
+      "version": "reference-term-1",
+      "columns": [
+        [
+          "reference_term_id",
+          "T!"
+        ],
+        [
+          "reference_build_id",
+          "T!"
+        ],
+        [
+          "term_kind",
+          "T!"
+        ],
+        [
+          "evidence_scope",
+          "T!"
+        ],
+        [
+          "entity_id",
+          "T?"
+        ],
+        [
+          "location_group_id",
+          "T?"
+        ],
+        [
+          "organisation_id",
+          "T?"
+        ],
+        [
+          "source_record_id",
+          "T?"
+        ],
+        [
+          "source_observation_id",
+          "T?"
+        ],
+        [
+          "claim_table",
+          "T?"
+        ],
+        [
+          "claim_id",
+          "T?"
+        ],
+        [
+          "entity_location_id",
+          "T?"
+        ],
+        [
+          "source_projection_table",
+          "T!"
+        ],
+        [
+          "source_projection_id",
+          "T!"
+        ],
+        [
+          "source_projection_field",
+          "T!"
+        ],
+        [
+          "term_text",
+          "T!"
+        ],
+        [
+          "term_normalised",
+          "T?"
+        ],
+        [
+          "identifier_system",
+          "T?"
+        ],
+        [
+          "normalisation_version",
+          "T!"
+        ],
+        [
+          "derivation_rule",
+          "T?"
+        ],
+        [
+          "current_eligible",
+          "B!"
+        ],
+        [
+          "is_historical",
+          "B!"
+        ],
+        [
+          "match_input_fingerprint",
+          "T!"
+        ],
+        [
+          "match_input_fingerprint_scheme",
+          "T!"
+        ]
+      ]
+    },
+    {
+      "name": "location_group_export",
+      "version": "group-export-1",
+      "columns": [
+        [
+          "reference_build_id",
+          "T!"
+        ],
+        [
+          "location_group_id",
+          "T!"
+        ],
+        [
+          "display_name",
+          "T!"
+        ],
+        [
+          "display_address",
+          "T?"
+        ],
+        [
+          "display_town",
+          "T?"
+        ],
+        [
+          "display_postcode",
+          "T?"
+        ],
+        [
+          "grouping_postcode_compact",
+          "T?"
+        ],
+        [
+          "country_names",
+          "T?"
+        ],
+        [
+          "service_categories",
+          "T?"
+        ],
+        [
+          "member_record_count",
+          "I!"
+        ],
+        [
+          "identifier_unit_count",
+          "I!"
+        ],
+        [
+          "associated_organisations",
+          "T?"
+        ],
+        [
+          "qualified_identifiers",
+          "T?"
+        ],
+        [
+          "geographies",
+          "T?"
+        ],
+        [
+          "member_set_fingerprint",
+          "T!"
+        ],
+        [
+          "match_string",
+          "T!"
+        ],
+        [
+          "keyword_recipe_version",
+          "T!"
+        ],
+        [
+          "stopword_policy_version",
+          "T!"
+        ]
+      ]
+    },
+    {
+      "name": "group_member_detail",
+      "version": "group-member-detail-1",
+      "columns": [
+        [
+          "reference_build_id",
+          "T!"
+        ],
+        [
+          "location_group_id",
+          "T!"
+        ],
+        [
+          "source_record_id",
+          "T?"
+        ],
+        [
+          "source_observation_id",
+          "T?"
+        ],
+        [
+          "detail_kind",
+          "T!"
+        ],
+        [
+          "evidence_table",
+          "T?"
+        ],
+        [
+          "evidence_id",
+          "T?"
+        ],
+        [
+          "native_label",
+          "T?"
+        ],
+        [
+          "value_text",
+          "T!"
+        ],
+        [
+          "identifier_system",
+          "T?"
+        ],
+        [
+          "organisation_id",
+          "T?"
+        ],
+        [
+          "relation_kind",
+          "T?"
+        ],
+        [
+          "current_eligible",
+          "B!"
+        ],
+        [
+          "derivation_rule",
+          "T?"
+        ]
+      ]
+    },
+    {
+      "name": "member_filter",
+      "version": "member-filter-1",
+      "columns": [
+        [
+          "reference_build_id",
+          "T!"
+        ],
+        [
+          "location_group_id",
+          "T!"
+        ],
+        [
+          "source_record_id",
+          "T!"
+        ],
+        [
+          "source_observation_id",
+          "T!"
+        ],
+        [
+          "facet",
+          "T!"
+        ],
+        [
+          "facet_value",
+          "T!"
+        ],
+        [
+          "term_text",
+          "T!"
+        ],
+        [
+          "evidence_table",
+          "T!"
+        ],
+        [
+          "evidence_id",
+          "T!"
+        ],
+        [
+          "address_id",
+          "T?"
+        ],
+        [
+          "term_normalised",
+          "T?"
+        ]
+      ]
+    }
+  ],
+  "interface_recipes": {
+    "reference_term": {
+      "key": "rt2",
+      "key_fields": [
+        "term_kind",
+        "evidence_scope",
+        "entity_id",
+        "location_group_id",
+        "organisation_id",
+        "source_record_id",
+        "source_observation_id",
+        "claim_table",
+        "claim_id",
+        "entity_location_id",
+        "source_projection_table",
+        "source_projection_id",
+        "source_projection_field",
+        "term_text",
+        "term_normalised",
+        "identifier_system",
+        "normalisation_version",
+        "derivation_rule",
+        "current_eligible",
+        "is_historical"
+      ],
+      "primary_key": [
+        "reference_build_id",
+        "reference_term_id"
+      ],
+      "flags": "text true or false",
+      "semantic_key": "mi1",
+      "semantic_fields": [
+        "term_kind",
+        "evidence_scope",
+        "source_record_id",
+        "semantic_role",
+        "term_normalised",
+        "identifier_system",
+        "entity_id",
+        "location_group_id",
+        "organisation_id",
+        "current_eligible",
+        "is_historical",
+        "normalisation_version",
+        "derivation_rule"
+      ]
+    },
+    "group_export": {
+      "key": [
+        "reference_build_id",
+        "location_group_id"
+      ],
+      "display_separator": "LF",
+      "keyword_components": [
+        "eligible names and aliases",
+        "current associated organisation names",
+        "compact postcodes",
+        "qualified codes"
+      ],
+      "stopwords": [
+        "A",
+        "AN",
+        "AND",
+        "AT",
+        "FOR",
+        "IN",
+        "OF",
+        "ON",
+        "THE",
+        "TO",
+        "NHS",
+        "TRUST",
+        "FOUNDATION",
+        "HOSPITAL",
+        "HOSPITALS",
+        "CENTRE",
+        "CENTER",
+        "CLINIC",
+        "CLINICS",
+        "LIMITED",
+        "LTD",
+        "PLC",
+        "ROAD",
+        "STREET",
+        "AVENUE",
+        "LANE",
+        "DRIVE",
+        "CLOSE",
+        "WAY",
+        "COURT",
+        "PLACE"
+      ]
+    },
+    "member_filter": {
+      "within_facet": "or",
+      "across_facets": "and",
+      "require": "same member and compatible route"
+    }
+  },
+  "conditions": {
+    "source_relationship": "Endpoint observations must identify the stated endpoint and edition. Native instances and field buckets have different identity rules.",
+    "location_record": "Exactly one mapping per eligible member. Unit and representative name and address claims must be owned by one observation.",
+    "organisation_record": "Exactly one mapping for each observed or supported referenced organisation.",
+    "search_entity": "Qualified display codes and exactly one preferred alias. Counts include distinct currently eligible groups.",
+    "entity_alias": "A native claim must belong to the declared entity or member. Derived aliases require a versioned rule.",
+    "entity_identifier": "Preserve qualified native issuer and owner. An unbacked identifier requires a versioned derivation.",
+    "entity_location": "A qualified route binds the member to its assertion, address, lookup edition or selected observation. Eligibility requires current and usable evidence.",
+    "resolution_evidence": "Evidence table and ID bind a valid decision side or tested component.",
+    "identity_changes": "The preceding build and current build bind structural candidates and field trails.",
+    "reference_term": "Exact projection value, field and claim owner are required. Historical paths retain source evidence and are opt-in.",
+    "group_member_detail": "Every native claim has a matching owner and build. Filtered joins use build and group together."
+  },
+  "rule_versions": [
+    "member-filter-1",
+    "group-keywords-1",
+    "keyword-stopwords-1",
+    "match-input-1",
+    "scope-input-1",
+    "name-norm-1",
+    "uk-postcode-1",
+    "source-record-set-1"
+  ],
+  "metadata_schemas": {
+    "acquisition_status.json": "1.0.0",
+    "release_diff.json": "1.0.0"
+  }
+}
