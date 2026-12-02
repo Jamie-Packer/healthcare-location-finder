@@ -307,7 +307,7 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
                 interfaces(db, "bridge-name-test")
                 assert db.execute("""select d.value_text, d.current_eligible from group_member_detail d
                     join source_observation o using(source_observation_id) join source_edition e using(source_edition_id)
-                    where d.detail_kind='name' and e.source_product_id=?""", [f"ord/{code}"]).fetchall() == [
+                    where d.detail_kind='name' and e.source_product_id=?""", [f"{bridge.PRODUCT}/{code}"]).fetchall() == [
                     (response["name"], False),
                 ]
                 assert not db.execute("select 1 from member_filter where term_text=?", [response["name"]]).fetchall()
