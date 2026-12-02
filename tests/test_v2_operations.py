@@ -239,7 +239,7 @@ def test_idempotent_release_and_pointer_cas(v2_release,tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="Existing release bytes differ"):
         promote.publish(api,expected=sha,expected_manifest=original,root=root,work=tmp_path)
     old=dict(m,build_id="20261201T090000Z-123456789abc-r60-a1",built_at="2026-12-01T09:00:00+00:00",
-             producing_run="60",producing_attempt="1")
+             evaluation_date="2026-12-01",producing_run="60",producing_attempt="1")
     old_raw=json.dumps(old).encode()
     def rollback(api,tag,expected,scratch):
         (scratch/"manifest.json").write_bytes(old_raw)
