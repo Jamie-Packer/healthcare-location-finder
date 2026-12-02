@@ -169,6 +169,19 @@ def historical(catalogue, text):
             [value, text.strip().upper(), postcode(text)]).df()
 
 
+def other_names(catalogue, text):
+    value = normalise(text)
+    if not value:
+        return None
+    with query(catalogue, "group_member_detail", "location_group_export") as db:
+        return db.execute("""select d.value_text as recorded_name, g.display_name as group_name,
+            g.display_postcode, d.native_label as name_evidence, d.source_record_id,
+            d.source_observation_id, d.evidence_id, d.location_group_id
+            from group_member_detail d join location_group_export g using(reference_build_id,location_group_id)
+            where d.detail_kind='name' and not d.current_eligible and contains(norm(d.value_text), ?)
+            order by d.value_text, d.location_group_id, d.evidence_id limit 100""", [value]).df()
+
+
 def excel(db, summary, detail_sql, metadata):
     book = Workbook(write_only=True)
     for label, sql in (("Groups", summary), ("Member detail", detail_sql)):

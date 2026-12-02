@@ -164,6 +164,45 @@ def test_explicit_cqc_category_precedes_hospital_name(stage_db, label, name, kin
     )
 
 
+def test_rqia_independent_hospital_categories_preserve_native_scope(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "rqia/services"
+    facts.edition = edition(stage_db, facts.product)
+    for code, name, label in (
+        ("IH1", "Example Hospital", "Independent Hospital (IH)"),
+        ("IH2", "Example Centre", "Independent Hospital (IH)"),
+        ("IH3", "Example Dental Hospital", "Independent Hospital (IH) - Dental Treatment"),
+    ):
+        facts.locator = code
+        rid = facts.record("rqia_service", code)
+        facts.observe(rid, "rqia_service", dict(code=code, name=name, category=label), "code", "service")
+    facts.w.flush()
+    assert stage_db.execute("""select canonical_identifier, service_category from source_observation
+        join source_record using(source_record_id) where canonical_identifier in ('IH1','IH2','IH3') order by 1""").fetchall() == [
+        ("IH1", "hospital"), ("IH2", "other"), ("IH3", "other"),
+    ]
+
+
+def test_newer_organisation_name_is_preferred_with_older_alias_retained(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "ods/etr"
+    facts.edition = edition(stage_db, facts.product)
+    rid = facts.record("ods", "NEWORG")
+    for label, updated in (("Alpha Provider", "2020-01-01"), ("Zebra Provider", "2026-06-01")):
+        facts.locator = updated
+        facts.observe(rid, "ods", dict(code="NEWORG", name=label, status="ACTIVE", updated=updated),
+                      "code", "organisation")
+    facts.w.flush()
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    assert stage_db.execute("""select organisation_name, organisation_name_group_key, alias_text, is_preferred
+        from organisation join search_entity using(organisation_id) join entity_alias using(entity_id)
+        where anchor_record_id=? order by alias_text""", [rid]).fetchall() == [
+        ("Zebra Provider", key("ong1", "name-norm-1", "ZEBRA PROVIDER"), "Alpha Provider", False),
+        ("Zebra Provider", key("ong1", "name-norm-1", "ZEBRA PROVIDER"), "Zebra Provider", True),
+    ]
+
+
 def test_validator_rejects_missing_mapping_half_code_and_wrong_claim_owner(stage_db):
     resolve(stage_db)
     project(stage_db,DATE,{"requests":[]})
@@ -218,7 +257,7 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
     raw=ROOT/"dbt/fixtures"
     codes=bridge.universe(raw,evaluation=DATE)
     code=codes[0]
-    response=dict(code=code,name="Example community hospital",status="Active",record_class="RC2",
+    response=dict(code=code,name="Example ORD hospital",status="Active",record_class="RC2",
                   updated="2026-11-01",dates=[["Operational","2009-01-01",None],["Operational","not-a-date",None]],
                   roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],
                   relationships=[dict(code="RE6",instance="000828",status="Active",target="7A4",
@@ -264,6 +303,14 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
                 where r.native_relationship_id='000828' and a.attribute_key='observation_date_issue'""").fetchall() == [
                 ("active", "unselected_invalid_interval"),
             ]
+            if elapsed == 28:
+                interfaces(db, "bridge-name-test")
+                assert db.execute("""select d.value_text, d.current_eligible from group_member_detail d
+                    join source_observation o using(source_observation_id) join source_edition e using(source_edition_id)
+                    where d.detail_kind='name' and e.source_product_id=?""", [f"ord/{code}"]).fetchall() == [
+                    (response["name"], False),
+                ]
+                assert not db.execute("select 1 from member_filter where term_text=?", [response["name"]]).fetchall()
             assert db.execute("""select interpretation_kind,target_role_code from source_relationship
                      where native_relationship_id='000829'""").fetchall()==[("geography_of_source_record","RO185")]
             assert db.execute("""select association_state,eligibility_basis from entity_location
@@ -436,8 +483,11 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db):
         assert stage_db.execute("select record_state from source_observation where source_observation_id=?", [oid]).fetchall() == [(expected,)]
     resolve(stage_db)
     assert stage_db.execute("select code, label, pc from selected where code like 'DATE%'").fetchall() == [
-        ("DATE1", "Earlier complete", "TN240LZ")
+        ("DATE1", "New incomplete", None)
     ]
+    assert stage_db.execute("""select display_name, fallback_reason from location_group
+        join location_record using(location_group_id) join selected on source_record_id=rid
+        where code='DATE1'""").fetchone() == ("New incomplete", "missing_postcode")
     assert set(stage_db.execute("""select value_text from source_attribute where attribute_key='observation_date_issue'""").fetchall()) == {
         ("unparseable_applicable_date",), ("status_date_conflict",), ("not_yet_effective",)
     }
@@ -569,13 +619,15 @@ def edition(db, product):
     return db.execute("select source_edition_id from source_edition where source_product_id=?", [product]).fetchall()[0][0]
 
 
-def test_later_complete_observation_beats_an_older_complete_pair(stage_db):
+def test_later_complete_observation_beats_an_older_complete_pair(stage_db, tmp_path):
+    from app.catalogue import other_names
+
     writer = Writer(stage_db)
     facts = Facts(writer, DATE)
     facts.product = "ods/ets"
     facts.edition = edition(stage_db, "ods/ets")
     for code, rows in {
-        "SITE1": (("OLDER CLINIC", "TN24 0LZ", "2020-01-01"), ("BETA CLINIC", "TN24 0LZ", "2026-06-01"),
+        "SITE1": (("ALPHA CLINIC", "TN24 0LZ", "2020-01-01"), ("BETA CLINIC", "TN24 0LZ", "2026-06-01"),
                   ("TIED CLINIC", "TN24 0LZ", "2026-06-01"), ("UNDATED CLINIC", "TN24 0LZ", None)),
         "SITE2": (("SAME CLINIC", "SW1A 1AA", "2020-01-01"), ("SAME CLINIC", "TN24 0LZ", "2026-06-01")),
         "SITE3": (("UNDATED CLINIC", "SW1A 1AA", None), ("DATED CLINIC", "TN24 0LZ", "2026-06-01")),
@@ -596,8 +648,21 @@ def test_later_complete_observation_beats_an_older_complete_pair(stage_db):
     assert stage_db.execute("""select term_text, current_eligible, is_historical from reference_term t
         join source_record r on r.source_record_id=t.source_record_id
         where term_kind='name' and r.canonical_identifier='SITE1' order by term_text""").fetchall() == [
-        ("BETA CLINIC", True, False), ("OLDER CLINIC", False, True),
+        ("ALPHA CLINIC", False, True), ("BETA CLINIC", True, False),
     ]
+    assert stage_db.execute("""select d.value_text from group_member_detail d join source_record r using(source_record_id)
+        where r.canonical_identifier='SITE1' and d.detail_kind='name' and not d.current_eligible
+        order by d.value_text""").fetchall() == [("TIED CLINIC",), ("UNDATED CLINIC",)]
+    assert not stage_db.execute("select 1 from member_filter where facet_value in ('TIED CLINIC','UNDATED CLINIC')").fetchall()
+    for table in ("group_member_detail", "location_group_export"):
+        stage_db.execute(f"copy {table} to {literal(tmp_path / (table + '.parquet'))} (format parquet)")
+
+    class Catalogue:
+        def asset(self, table):
+            return tmp_path / (table + ".parquet")
+
+    hit, = other_names(Catalogue(), "tied clinic").itertuples(index=False)
+    assert (hit.recorded_name, hit.group_name) == ("TIED CLINIC", "BETA CLINIC")
     assert not stage_db.execute("""select 1 from reference_term t join source_record r using(source_record_id)
         where r.canonical_identifier='SITE3' and is_historical""").fetchall()
     verify_terms(stage_db)

@@ -1,5 +1,6 @@
 """Versioned reader interfaces derived from one immutable set of base facts."""
 
+from .filters import index_query
 from .schema import MATCH_INPUT_FIELDS, STOPWORDS, TERM_EXACT_FIELDS
 from .storage import literal
 
@@ -86,12 +87,24 @@ def interfaces(db, build):
         * exclude(semantic_role),k('mi1',{key_args(MATCH_INPUT_FIELDS)})
         match_input_fingerprint,'match-input-1' match_input_fingerprint_scheme
         from (select * from term_paths union all {" union all ".join(history)}) x""")
-    db.execute(f"""create table details as
+    db.execute(f"""create table details as with history as ({HISTORICAL_OBSERVATIONS})
         select {bid} reference_build_id,l.location_group_id,l.source_record_id,l.selected_observation_id source_observation_id,
         'name' detail_kind,'source_name' evidence_table,n.source_name_id evidence_id,n.name_kind native_label,
         n.name_text value_text,null::varchar identifier_system,null::varchar organisation_id,null::varchar relation_kind,
         true current_eligible,null::varchar derivation_rule
         from location_record l join source_name n on n.source_observation_id=l.selected_observation_id
+        union all select {bid},l.location_group_id,l.source_record_id,o.source_observation_id,
+        'name','source_name',n.source_name_id,
+        concat_ws(' · ', 'Other active observation', e.source_product_id, n.name_kind),
+        n.name_text,null,null,null,false,null
+        from location_record l join source_observation o using(source_record_id)
+        join source_edition e using(source_edition_id) join source_name n using(source_observation_id)
+        where o.record_state='active' and o.record_kind in ('site','service','practice','service_base')
+        and coalesce(o.native_class_code,'') not like '%RO31%'
+        and o.source_observation_id<>l.selected_observation_id
+        and not exists (select 1 from history h where h.source_observation_id=o.source_observation_id)
+        and not exists (select 1 from source_name chosen where chosen.source_observation_id=l.selected_observation_id
+                        and coalesce(chosen.name_normalised,chosen.name_text)=coalesce(n.name_normalised,n.name_text))
         union all select {bid},l.location_group_id,l.source_record_id,l.selected_observation_id,'identifier','source_identifier',
         i.source_identifier_id,i.identifier_role,i.identifier_value,i.identifier_system,null,null,true,null
         from location_record l join source_identifier i on i.source_observation_id=l.selected_observation_id
@@ -152,5 +165,4 @@ def interfaces(db, build):
         left join source_address a on g.grouping_source_address_id=a.source_address_id
         join units on units.location_group_id=g.location_group_id left join geo on geo.location_group_id=g.location_group_id
         left join lists on lists.location_group_id=g.location_group_id left join keywords on keywords.location_group_id=g.location_group_id""")
-    from .filters import create_index
-    create_index(db,build)
+    db.execute("create view member_filter as " + index_query(build))

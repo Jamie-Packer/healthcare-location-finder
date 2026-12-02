@@ -81,11 +81,14 @@ def category(product, kind, row, mapping):
         return None
     if kind == "practice":
         return "gp"
-    label = next((row[k] for k in ("service_type", "category", "primary_category") if text(row.get(k))), "")
+    label = next((row[k].strip() for k in ("service_type", "category", "primary_category") if text(row.get(k))), "")
     if row.get("care_home") == "Y":
         return "care_home"
+    if product == "rqia/services" and label == "Independent Hospital (IH)":
+        # Preserve the register's broad-category convention for this native class.
+        return "hospital" if "HOSPITAL" in (normalise(row.get("name")) or "") else "other"
     mapped = mapping.get((product.split("/")[0],label))
-    if mapped and mapped != "other":
+    if mapped:
         return mapped
     if label.lower().startswith("gp") or "general practice" in label.lower():
         return "gp"

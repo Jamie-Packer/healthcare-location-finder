@@ -7,22 +7,33 @@ FILTER_VERSION="member-filter-1"
 FACETS=("country","category","organisation","postcode","area","group")
 
 
-def create_index(db,build):
-    db.execute(f"""create view member_filter as select *,norm(term_text) term_normalised from (
-        select d.reference_build_id,d.location_group_id,d.source_record_id,d.source_observation_id,
-        case d.detail_kind when 'category' then 'category' when 'name' then 'name' else 'identifier' end facet,
-        d.value_text facet_value,d.value_text term_text,d.evidence_table,d.evidence_id,null::varchar address_id
-        from details d where current_eligible and detail_kind in ('category','name','identifier')
-        union all select d.reference_build_id,d.location_group_id,d.source_record_id,d.source_observation_id,
-        'group',d.location_group_id,g.display_name,'source_observation',d.source_observation_id,null
-        from details d join location_group g using(location_group_id) where detail_kind='category'
-        union all select {literal(build)},l.location_group_id,l.source_record_id,m.selected_observation_id,
+def index_query(build):
+    bid = literal(build)
+    return f"""with members as (
+        select {bid} reference_build_id, location_group_id, source_record_id,
+               selected_observation_id as source_observation_id
+        from location_record
+    ) select *,norm(term_text) term_normalised from (
+        select m.*, 'name' facet,n.name_text facet_value,n.name_text term_text,
+               'source_name' evidence_table,n.source_name_id evidence_id,null::varchar address_id
+        from members m join source_name n using(source_observation_id)
+        union all select m.*, 'identifier',i.identifier_value,i.identifier_value,
+               'source_identifier',i.source_identifier_id,null
+        from members m join source_identifier i using(source_observation_id)
+        union all select m.*, 'category',o.service_category,o.service_category,
+               'source_observation',m.source_observation_id,null
+        from members m join source_observation o using(source_observation_id)
+        union all select m.*, 'group',m.location_group_id,g.display_name,
+               'source_observation',m.source_observation_id,null
+        from members m join location_group g using(location_group_id)
+        union all select m.*,
         case when e.entity_type='country' then 'country' when e.entity_type='organisation' then 'organisation'
         when e.entity_type='postcode' then 'postcode' else 'area' end,
-        case when e.entity_type in ('postcode','country') then e.display_name else e.entity_id end,e.display_name,
+        case e.entity_type when 'postcode' then e.code when 'country' then e.display_name else e.entity_id end,
+        case when e.entity_type='postcode' then e.code else e.display_name end,
         'entity_location',l.entity_location_id,l.source_address_id from entity_location l join search_entity e using(entity_id)
-        join location_record m on m.location_group_id=l.location_group_id and m.source_record_id=l.source_record_id
-        where l.current_eligible and l.association_type<>'self')""")
+        join members m on m.location_group_id=l.location_group_id and m.source_record_id=l.source_record_id
+        where l.current_eligible and l.association_type<>'self')"""
 
 
 def canonical_filters(filters):

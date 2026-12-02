@@ -37,11 +37,14 @@ st.markdown("""
 - **Postcode and area** come from member addresses, a source area field or the declared country of a product.
   Terminology and areas follow the supplying register or postcode lookup edition. Unitary areas can appear as local authorities.
 - **Acquired history** is searched separately. It includes inactive observations and observations from the same product with a date strictly older than the selected member observation. Coverage depends on the editions acquired.
+- **Other acquired names** include distinct names from unselected active observations, such as an undated register row or an ORD profile. Member evidence shows the source product and claim. The main search uses names from selected member observations.
 
 Service and geography filters must agree on a contributing record. Compatible address evidence is required when filters
 depend on an address. The summary keeps the group's representative display details. Inspect the filter witnesses to
 see which records qualified. Search suggestions can use any compatible address. Member evidence shows the geography
 type and basis. Use **Show other records at the selected postcodes** to discover nearby catalogue entries.
+
+For RQIA independent hospitals, the broad Hospital category uses the registered service name. The separate dental-treatment category appears under Other.
 """)
 
 st.header("How current the data is")

@@ -222,5 +222,17 @@ def render():
             except READ_ERRORS:
                 st.error("Acquired history could not be verified or loaded.")
 
+    with st.expander("Other acquired names"):
+        st.caption("Alternative names from source observations outside the current search.")
+        term = st.text_input("Search other acquired names", max_chars=160)
+        if term:
+            try:
+                with st.spinner("Checking other acquired names…"):
+                    frame = reader.other_names(catalogue, term)
+                if frame is not None:
+                    st.dataframe(frame, hide_index=True)
+            except READ_ERRORS:
+                st.error("Other acquired names could not be verified or loaded.")
+
 
 render()

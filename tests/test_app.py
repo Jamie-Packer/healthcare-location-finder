@@ -105,20 +105,32 @@ def test_verifier_keeps_the_exact_address_on_member_routes(tmp_path):
     manifest = json.loads(path.read_bytes())
     with connect(":memory:") as db:
         db.execute(f"create view filter_data as select * from read_parquet({literal(release/'member_filter.parquet')})")
-        record, wrong_address = db.execute("""select p.source_record_id, p.address_id from filter_data p
+        record, wrong_address, wrong_route = db.execute("""select p.source_record_id, p.address_id, p.evidence_id from filter_data p
             join filter_data a using(source_record_id) where p.facet='postcode' and p.facet_value='NP201AA'
             and a.facet='postcode' and a.facet_value='CF101AA'""").fetchone()
         address_fields = ",".join(f"lower({n}::varchar)" if n in ("current_eligible", "is_historical") else n
                                   for n in TERM_EXACT_FIELDS)
         target = f"source_record_id is not distinct from {literal(record)}"
+        postcode_row = f"facet='postcode' and {target} and facet_value='CF101AA'"
+        category_row = f"facet='category' and {target}"
         edits = [
             ("reference_term", "term location route", f"""select * replace (k('rt2',{address_fields}) as reference_term_id)
                 from (select * replace ({literal(wrong_address)} as claim_id) from incoming
                       where {target} and source_projection_table='search_entity' and term_kind='postcode' and term_text='CF101AA')
                 union all select * from incoming where not ({target} and source_projection_table='search_entity'
                     and term_kind='postcode' and term_text='CF101AA')"""),
-            ("member_filter", "member filter association route", f"""select * replace (case when facet='postcode'
-                 and {target} and facet_value='CF101AA' then {literal(wrong_address)} else address_id end as address_id) from incoming"""),
+            ("member_filter", "member filter projection", f"""select * replace (
+                case when {postcode_row} then {literal(wrong_address)} else address_id end as address_id)
+                from incoming"""),
+            ("member_filter", "member filter projection", f"""select * replace (
+                case when {postcode_row} then {literal(wrong_address)} else address_id end as address_id,
+                case when {postcode_row} then {literal(wrong_route)} else evidence_id end as evidence_id)
+                from incoming"""),
+            ("member_filter", "member filter projection", f"""select * replace (
+                case when {category_row} then 'gp' else facet_value end as facet_value,
+                case when {category_row} then 'gp' else term_text end as term_text,
+                case when {category_row} then 'GP' else term_normalised end as term_normalised)
+                from incoming"""),
         ]
         for name, expected, edit in edits:
             original = release / f"{name}.parquet"

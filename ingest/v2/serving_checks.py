@@ -1,6 +1,7 @@
 """Validate materialised consumer interfaces against their base evidence."""
 
 from .checks import reject
+from .filters import index_query
 from .schema import ASSETS, MATCH_INPUT_FIELDS, SQL_TYPES, TERM_EXACT_FIELDS, columns
 from .serving import HISTORICAL_OBSERVATIONS
 from .storage import literal
@@ -20,6 +21,10 @@ def verify_interfaces(db, directory, build):
         reject(db,name+" serving values",f"select 1 from {name} where "+" or ".join(conditions))
     verify_terms(db)
     verify_groups(db)
+    reject(db, "member filter projection", f"""with expected as ({index_query(build)})
+        (select * from member_filter except all select * from expected)
+        union all
+        (select * from expected except all select * from member_filter)""")
 
 
 def verify_terms(db):
@@ -129,17 +134,9 @@ def verify_groups(db):
         or (d.source_record_id is not null and l.source_record_id is null)
         or (d.source_observation_id is not null and o.source_record_id is distinct from d.source_record_id)""")
     reject(db,"detail paths", """select * from group_member_detail group by all having count(*)>1""")
-    reject(db,"member filter grain", """select 1 from member_filter f left join location_record l
-        on l.source_record_id=f.source_record_id and l.location_group_id=f.location_group_id
-        left join source_address a on a.source_address_id=f.address_id
-        left join source_observation o on o.source_observation_id=a.source_observation_id
-        where l.location_group_id is null or f.source_observation_id<>l.selected_observation_id
-        or (f.address_id is not null and o.source_record_id is distinct from f.source_record_id)
-        or f.facet not in ('country','category','organisation','postcode','area','group','name','identifier')""")
-    reject(db,"member filter association route", """select 1 from member_filter f
-        anti join entity_location l on l.entity_location_id=f.evidence_id
-            and l.location_group_id=f.location_group_id and l.source_record_id=f.source_record_id
-            and l.source_address_id is not distinct from f.address_id and l.current_eligible
-        where f.facet in ('country','organisation','postcode','area') and f.evidence_table='entity_location'
-        union all select 1 from member_filter
-        where (facet in ('country','organisation','postcode','area'))<>(evidence_table='entity_location')""")
+    reject(db,"detail name claim", """select 1 from group_member_detail d
+        join location_record m using(location_group_id,source_record_id)
+        anti join source_name n on d.evidence_table='source_name' and d.evidence_id=n.source_name_id
+            and d.source_observation_id=n.source_observation_id and d.value_text=n.name_text
+            and d.current_eligible=(d.source_observation_id=m.selected_observation_id)
+        where d.detail_kind='name'""")
