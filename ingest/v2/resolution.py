@@ -256,9 +256,10 @@ def locations(db,w,orgs,nhs_crosswalks):
         for link in links:
             b=link["rid"]
             direct=link["identifier_role"]=="same_record_cross_reference"
-            ambiguous=(link["observation_conflict"] or link["target_conflict"] or link["source_conflict"] or
+            ambiguous=((not direct and (link["observation_conflict"] or link["target_observation_conflict"])) or
+                       link["target_conflict"] or link["source_conflict"] or
                        (len(explicit)>1 if direct else len(sources)>1))
-            compatible=link["kind"]=="service"
+            compatible=link["source_compatible"]
             shared_parent=len(parents[a])==1 and parents[a]==parents[b] and any(
                 tuple(sorted((left,right))) in nhs_crosswalks for left in parent_records[a] for right in parent_records[b])
             accepted=compatible and not ambiguous and (direct or shared_parent)

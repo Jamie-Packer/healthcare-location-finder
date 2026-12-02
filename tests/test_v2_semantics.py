@@ -147,6 +147,103 @@ def test_distinct_explicit_site_targets_are_ambiguous(stage_db):
     ]
 
 
+@pytest.mark.parametrize("sibling_code,sibling_date,accepted", [
+    ("RXLINK", None, True), ("RXOTHER", None, False),
+    ("RXOTHER", "2020-01-01", True), ("RXABSENT", None, False),
+])
+def test_explicit_site_link_distinguishes_observation_ties_from_code_conflicts(
+        stage_db, sibling_code, sibling_date, accepted):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, facts.product)
+    for code, name, updated in (("RXLINK", "Linked Hospital", "2026-06-01"),
+                                 ("RXLINK", "Linked Annex", None),
+                                 ("RXOTHER", "Another Hospital", "2026-06-01")):
+        facts.locator = name
+        facts.consume(dict(code=code, name=name, postcode="TN24 0LZ", updated=updated), "code", "ods", "site", "ods")
+    facts.product = "cqc/locations"
+    facts.edition = edition(stage_db, facts.product)
+    for name, code, updated in (("Different Clinic", "RXLINK", "2026-06-01"),
+                                 ("Different Annex", sibling_code, sibling_date)):
+        facts.locator = name
+        facts.consume(dict(cqc_location_id="1-LINK", name=name, postcode="SW1A 1AA", ods_code=code, updated=updated),
+                      "cqc_location_id", "cqc_location", "service", "cqc")
+    writer.flush()
+    # These appended addresses arrive after the fixture's lookup stage.
+    stage_db.execute("""update source_address a set postcode_lookup_outcome='current',
+        postcode_lookup_rule='nspl-1', postcode_lookup_source_edition_id=(
+            select source_edition_id from source_edition where source_product_id='ons/postcodes')
+        where a.postcode_compact in (select postcode_compact from geo_postcodes where not terminated::boolean)""")
+    resolve(stage_db)
+    outcomes = stage_db.execute("""select distinct decision_outcome from resolution_decision d
+        join source_record r on r.source_record_id in (d.left_record_id,d.right_record_id)
+        where r.native_identifier='1-LINK' and d.decision_kind='location_identity_link'""").fetchall()
+    assert outcomes == [("accepted" if accepted else "ambiguous",)]
+    assert stage_db.execute("""select count(distinct location_group_id) from location_record
+        join source_record using(source_record_id) where native_identifier in ('1-LINK','RXLINK')""").fetchall() == [
+        (1 if accepted else 2,)]
+    assert stage_db.execute("select observation_conflict from selected where code='RXLINK'").fetchall() == [(True,)]
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)
+
+
+@pytest.mark.parametrize("terminated", [False, True])
+def test_tied_observations_keep_the_product_country_without_a_current_postcode(stage_db, terminated):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, facts.product)
+    for code, name, updated in (("RXONE", "One", "2026-06-01"),
+                                 ("RXTWO", "Two", "2026-06-01"), ("RXTWO", "Two Annex", None)):
+        facts.locator = name
+        facts.consume(dict(code=code, name=name, updated=updated, postcode="GU1 1AA" if terminated else None),
+                      "code", "ods", "site", "ods")
+    writer.flush()
+    if terminated:
+        stage_db.execute("update geo_postcodes set terminated=true where postcode_compact='GU11AA'")
+        stage_db.execute("""update source_address set postcode_lookup_outcome='terminated',
+            postcode_lookup_rule='nspl-1', postcode_lookup_source_edition_id=(
+                select source_edition_id from source_edition where source_product_id='ons/postcodes')
+            where postcode_compact='GU11AA'""")
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    interfaces(stage_db, "country-tie-build")
+    assert stage_db.execute("""select r.native_identifier,e.display_name,l.geography_basis,l.current_eligible
+        from entity_location l join source_record r using(source_record_id) join search_entity e using(entity_id)
+        where r.native_identifier in ('RXONE','RXTWO') and e.entity_type='country' and l.current_eligible order by 1""").fetchall() == [
+        ("RXONE", "England", "product_country", True), ("RXTWO", "England", "product_country", True)]
+    assert stage_db.execute("""select count(distinct m.source_record_id) from member_filter m
+        join source_record r using(source_record_id) where r.native_identifier in ('RXONE','RXTWO')
+        and facet='country' and facet_value='England'""").fetchall() == [(2,)]
+    validate(stage_db)
+
+
+@pytest.mark.parametrize("states", [("CLOSED", "ACTIVE"), ("ACTIVE", "CLOSED")])
+def test_repeated_area_claim_belongs_to_each_observation_regardless_of_row_order(stage_db, states):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "phs/hospitals"
+    facts.edition = edition(stage_db, facts.product)
+    for state in states:
+        facts.locator = state
+        facts.consume(dict(hospital_code="H-REPEATED", name="Geography Hospital", status=state,
+                           health_board_code="S08000999"), "hospital_code", "phs_hospital", "site", "phs")
+    writer.flush()
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    interfaces(stage_db, "geography-repeat-build")
+    assert stage_db.execute("""select o.record_state,a.evaluated_state from linked_assertions a
+        join source_record r on r.source_record_id=a.subject_record_id
+        join source_observation o on o.source_observation_id=a.subject_observation_id
+        where r.native_identifier='H-REPEATED' and a.interpretation_kind='geography_of_source_record'
+        order by 1""").fetchall() == [("active", "current"), ("inactive", "historical")]
+    assert stage_db.execute("""select count(*) from member_filter m join source_record r using(source_record_id)
+        where r.native_identifier='H-REPEATED' and facet='area'
+        and facet_value='area:scotland_health_board:S08000999'""").fetchall() == [(1,)]
+    validate(stage_db)
+
+
 def test_company_number_conformance_does_not_support_legacy_site_link(stage_db):
     facts = Facts(Writer(stage_db), DATE)
     oid = stage_db.execute("select source_observation_id from source_observation where source_record_id=?",

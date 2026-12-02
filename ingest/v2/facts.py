@@ -228,8 +228,7 @@ class Facts:
         path = source_field(self.product,field)
         bucket = key("ac1","endpoint-field-bucket-1",self.product,rid,target,code,path)
         retained = canonical([code,path,sorted(dates.items()),"inactive" if ended else None])
-        aid = (key("as1",self.edition,rid,target,field,oid,checksum(retained)) if single
-               else key("as1",self.edition,rid,target,field,checksum(retained)))
+        aid = key("as1",self.edition,rid,target,field,oid,checksum(retained))
         if aid in self.seen_assertions:
             return
         self.seen_assertions.add(aid)

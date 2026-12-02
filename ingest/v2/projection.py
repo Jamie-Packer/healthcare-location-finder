@@ -126,8 +126,7 @@ def project(db, evaluation, ledger, sources=()):
         'product_country' geo from location_record l join selected s on l.source_record_id=s.rid
         join product_country pc using(product) join geo_CTRY c on c.name=pc.country
         join member_freshness f on f.source_record_id=l.source_record_id
-        where not s.observation_conflict and
-        not exists(select 1 from routes x where x.rid=s.rid and etype='country' and state='current')""")
+        where not exists(select 1 from routes x where x.rid=s.rid and etype='country' and state='current')""")
     db.execute(f"""insert into entity_location select distinct k('el2',eid,gid,typ,relation,rid,witness,rule),
         eid,gid,typ,relation,assertion,rid,address,edition,observation,witness,extent,rule,state,basis,
         state='current',date {literal(evaluation)},freshness,geo from routes""")
