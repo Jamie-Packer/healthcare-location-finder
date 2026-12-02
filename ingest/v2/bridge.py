@@ -268,7 +268,7 @@ def applicable_intervals(intervals, day):
         candidates = []
         any_invalid = False
         for typ, raw_start, raw_end in intervals:
-            if typ != family:
+            if typ != family or not (raw_start or raw_end):
                 continue
             start, end = calendar(raw_start), calendar(raw_end)
             invalid = ((raw_start and start is None) or (raw_end and end is None) or
@@ -317,7 +317,7 @@ def include(facts, requests_, entries):
         row.update({key:value for field,key in (("AddrLn1","address_1"),("AddrLn2","address_2"),("AddrLn3","address_3"),
                    ("Town","town"),("PostCode","postcode"),("Country","country_name"),("UPRN","uprn"))
                    if (value:=record["premises"].get(field)) is not None})
-        dates, _issue = applicable_intervals(record["dates"], facts.evaluation)
+        dates, issue = applicable_intervals(record["dates"], facts.evaluation)
         row.update(dates)
         kind={"RC1":"organisation","RC2":"site"}.get(record["record_class"],"unknown")
         attributes = []
@@ -328,7 +328,7 @@ def include(facts, requests_, entries):
                 path = f"Rels.Rel[{index}].Date"
                 attributes.append((path, "native_relationship_intervals", 0, "reference",
                                    canonical(relationship["dates"])))
-        oid=facts.observe(rid,"ods",row,"code",kind,retained_attributes=attributes)
+        oid=facts.observe(rid,"ods",row,"code",kind,retained_attributes=attributes, interval_issue=issue)
         exact = set()
         for index,r in enumerate(record["relationships"]):
             target=facts.record("area_ods" if r["code"]=="RE5" else "ods",r["target"])

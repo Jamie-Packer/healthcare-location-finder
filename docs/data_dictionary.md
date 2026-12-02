@@ -332,7 +332,7 @@ The preceding build and current build bind structural candidates and field trail
 
 ## entity_changes
 
-
+The ec1 key binds the previous build, current build, record type, record ID, change kind and change reason in that order. Each introduced or absent comparison identity has one event. Its fingerprint hashes the ordered reason and domain fingerprint pairs. For identities present in both builds, each changed domain has its own event.
 
 | Field | Type | References | Allowed values |
 |---|---|---|---|

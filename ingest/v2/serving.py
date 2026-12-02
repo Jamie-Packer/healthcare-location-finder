@@ -4,6 +4,26 @@ from .schema import MATCH_INPUT_FIELDS, STOPWORDS, TERM_EXACT_FIELDS
 from .storage import literal
 
 
+# Use only a supported ordering within the selected member's own product.
+# Tied or undated active observations do not establish historical evidence.
+HISTORICAL_OBSERVATIONS = """
+    with dated as (
+        select source_observation_id, source_record_id, source_product_id,
+            coalesce(source_updated_date,effective_date) as comparable_date,
+            count(*) filter (where coalesce(source_updated_date,effective_date) is null)
+                over (partition by source_record_id,source_product_id) as undated
+        from source_observation join source_edition using(source_edition_id)
+        where record_state='active' and record_kind in ('site','service','practice','service_base')
+    )
+    select source_observation_id from source_observation where record_state='inactive'
+    union all
+    select prior.source_observation_id from location_record l
+    join dated chosen on chosen.source_observation_id=l.selected_observation_id
+    join dated prior on prior.source_record_id=chosen.source_record_id and prior.source_product_id=chosen.source_product_id
+    where chosen.undated=0 and prior.comparable_date<chosen.comparable_date
+"""
+
+
 def interfaces(db, build):
     bid=literal(build)
     db.execute("""create view term_paths as
@@ -56,13 +76,15 @@ def interfaces(db, build):
             o.source_record_id,o.source_observation_id,'{table}',n.{pk},null,'{table}',n.{pk},'{field}',
             n.{field},{norm},{issuer},'{ {"identifier":"issuer-1","postcode":"uk-postcode-1"}.get(kind,"name-norm-1") }',
             null,false,true,to_json([n.source_field,n.{role}]) from {table} n
+            join historical_observations using(source_observation_id)
             join source_observation o using(source_observation_id) left join location_record l using(source_record_id)
             left join organisation_record m using(source_record_id)
             left join search_entity e on e.entity_id=coalesce('location:'||l.location_group_id,'org:'||m.organisation_id)
-            where n.{field} is not null and o.record_state='inactive'""")
+            where n.{field} is not null""")
     def key_args(fields):
         return ",".join(f"lower({c}::varchar)" if c in ("current_eligible","is_historical") else c for c in fields)
-    db.execute(f"""create view reference_term as select distinct k('rt2',{key_args(TERM_EXACT_FIELDS)}) reference_term_id,{bid} reference_build_id,
+    db.execute(f"""create view reference_term as with historical_observations as ({HISTORICAL_OBSERVATIONS})
+        select distinct k('rt2',{key_args(TERM_EXACT_FIELDS)}) reference_term_id,{bid} reference_build_id,
         * exclude(semantic_role),k('mi1',{key_args(MATCH_INPUT_FIELDS)})
         match_input_fingerprint,'match-input-1' match_input_fingerprint_scheme
         from (select * from term_paths union all {" union all ".join(history)}) x""")

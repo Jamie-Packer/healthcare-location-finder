@@ -2,6 +2,7 @@
 
 from .checks import reject
 from .schema import ASSETS, MATCH_INPUT_FIELDS, SQL_TYPES, TERM_EXACT_FIELDS, columns
+from .serving import HISTORICAL_OBSERVATIONS
 from .storage import literal
 
 
@@ -25,10 +26,12 @@ def verify_terms(db):
     args = ",".join(f"lower({n}::varchar)" if n in ("current_eligible","is_historical") else n for n in TERM_EXACT_FIELDS)
     reject(db,"term identity",f"""select 1 from reference_term where reference_term_id<>k('rt2',{args})
            union all select 1 from reference_term group by reference_build_id,reference_term_id having count(*)>1""")
-    reject(db,"term scope", """select 1 from reference_term t left join search_entity e using(entity_id)
+    reject(db,"term scope", f"""with history as ({HISTORICAL_OBSERVATIONS})
+        select 1 from reference_term t left join search_entity e using(entity_id)
         left join location_group g on g.location_group_id=t.location_group_id
         left join organisation org on org.organisation_id=t.organisation_id
         left join source_observation o on o.source_observation_id=t.source_observation_id
+        left join history h on t.is_historical and h.source_observation_id=t.source_observation_id
         left join location_record l on l.location_group_id=t.location_group_id and l.source_record_id=t.source_record_id
         where (t.claim_table is null)<>(t.claim_id is null)
           or (t.claim_id is null and t.derivation_rule is null)
@@ -42,7 +45,7 @@ def verify_terms(db):
           or (t.location_group_id is not null and g.location_group_id is null)
           or (t.location_group_id is not null and t.source_record_id is not null and l.source_record_id is null)
           or t.current_eligible=t.is_historical
-          or (t.is_historical and (t.source_record_id is null or o.record_state<>'inactive'))
+          or (t.is_historical and (t.source_record_id is null or h.source_observation_id is null))
           or t.term_kind not in ('name','identifier','postcode','address','geography')
           or t.evidence_scope not in ('member_record','group_only','organisation_only','postcode','address','geography')
           or t.match_input_fingerprint_scheme<>'match-input-1'""")

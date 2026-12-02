@@ -40,6 +40,7 @@ def linked_assertions(db, evaluation):
             select distinct r.*,l.location_group_id gid,s.source_product_id product,
                 o.record_state subject_state, dates.subject_issue,
                 coalesce(issue.value_text='invalid_applicable_interval', false) malformed_relationship,
+                coalesce(issue.value_text='unselected_invalid_interval', false) uncertain_relationship,
                 f.supported slot_supported, f.conflict slot_conflict,
                 coalesce(b.freshness,p.freshness,
                   case when s.source_product_id like 'maintained/%' then 'maintained_snapshot' else 'unknown' end) freshness,
@@ -55,7 +56,9 @@ def linked_assertions(db, evaluation):
                        where attribute_key='observation_date_issue' group by 1) dates
                 on dates.source_observation_id=r.subject_observation_id
             left join source_attribute issue on issue.source_observation_id=r.subject_observation_id
-                and issue.attribute_key='relationship_date_issue' and issue.source_field=r.source_locator||'.Date'
+                and issue.attribute_key='relationship_date_issue'
+                and issue.source_field=case when s.source_product_id='ods/epraccur' then r.source_field
+                    else r.source_locator||'.Date' end
             left join provider_slots f on r.source_field_key=f.source_field_key and r.subject_observation_id=f.source_observation_id
             left join incompatible_instances ii on ii.assertion_comparison_key=r.assertion_comparison_key
             left join bridge_age b on b.edition=r.source_edition_id
@@ -69,6 +72,7 @@ def linked_assertions(db, evaluation):
                      then 'explicit_ended'
                 when malformed_relationship then 'no_current_evidence'
                 when future or subject_issue='not_yet_effective' then 'not_yet_effective'
+                when uncertain_relationship then 'no_current_evidence'
                 when freshness='stale' then 'stale_input'
                 when slot_supported=false then 'no_current_evidence'
                 when assertion_state='unknown' or subject_state='unknown' then 'no_current_evidence'

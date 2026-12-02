@@ -59,13 +59,16 @@ def organisations(db,w,enable_address):
           and i.identifier_canonical is not null"""):
         legal[r["rid"]][r["code"]].add(r["claim"])
         evidence[r["code"]].append((r["rid"],r["claim"]))
-    def grain(r):
+    crosswalk_grain = set()
+
+    def grain(r, *, infer_from_registration=True):
         role = normalise(r["provider_ownership"] or r["native_class_label"])
-        if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") or role in ("NHS BODY","LOCAL HEALTH BOARD"):
+        if (r["rid"] in crosswalk_grain or r["product"] in ("ods/etr","ods/wlhb","ods/niorg")
+                or role in ("NHS BODY","LOCAL HEALTH BOARD")):
             return "public_nhs"
         if role == "LOCAL AUTHORITY":
             return "statutory_other"
-        if legal[r["rid"]]:
+        if infer_from_registration and legal[r["rid"]]:
             return "legal_provider"
         if r["product"] == "ods/ephp":
             return "operational_provider"
@@ -78,13 +81,6 @@ def organisations(db,w,enable_address):
                 a,b=b,a
                 claims=[({"left":"right","right":"left"}[s],role,table,claim) for s,role,table,claim in claims]
             edges[level].append((a,b,reason,claims))
-    for bucket in evidence.values():
-        by_owner=defaultdict(list)
-        for r,c in bucket:
-            by_owner[r].append(c)
-        for a,b in combinations(sorted(by_owner),2):
-            propose(0,a,b,"qualified_identifier",[(s,"identity_claim","source_identifier",c)
-                    for s,r in (("left",a),("right",b)) for c in by_owner[r]])
     publics={r["code"]:r for r in org.values() if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") and r["state"]=="active"}
     current_names={r["rid"]:r["names"] for r in rows(db,"""select rid,count(distinct norm) as names
           from profiles where kind='organisation' and state='active' group by rid""")}
@@ -96,13 +92,30 @@ def organisations(db,w,enable_address):
             claims=[(s,"identity_claim","source_identifier",native_claims[q["oid"]])
                     for s,q in (("left",r),("right",p))]
             claims.extend((s,"chosen_name","source_name",q["nid"]) for s,q in (("left",r),("right",p)) if q["nid"])
+            company_conflict = len(legal[r["rid"]].keys() | legal[p["rid"]].keys()) > 1
+            claims.extend((s,"conflicting_claim" if company_conflict else "identity_claim","source_identifier",c)
+                          for s,q in (("left",r),("right",p)) for ids in legal[q["rid"]].values() for c in ids)
+            compatible = grain(r, infer_from_registration=False) in ("public_nhs","unknown")
             if (r["norm"] and r["norm"]==p["norm"] and current_names.get(r["rid"])==current_names.get(p["rid"])==1
-                    and not legal[r["rid"]] and grain(r) in ("public_nhs","unknown")):
+                    and not company_conflict and compatible):
+                crosswalk_grain.add(r["rid"])
                 propose(0,r["rid"],p["rid"],"legacy_validated_cross_reference",claims)
             else:
                 decision(w,"organisation_identity_link",r["rid"],p["rid"],None,"withheld",
-                         "conflicting_identifier" if legal[r["rid"]] else "insufficient_evidence",
+                         "conflicting_identifier" if company_conflict else "incompatible_grain" if not compatible
+                         else "insufficient_evidence",
                          LEGACY_NHS_RULE,claims)
+    for bucket in evidence.values():
+        by_owner=defaultdict(list)
+        for r,c in bucket:
+            by_owner[r].append(c)
+        for a,b in combinations(sorted(by_owner),2):
+            claims = [(s,"identity_claim","source_identifier",c)
+                      for s,r in (("left",a),("right",b)) for c in by_owner[r]]
+            if grain(org[a]) == grain(org[b]) == "legal_provider":
+                propose(0,a,b,"qualified_identifier",claims)
+            else:
+                decision(w,"organisation_identity_link",a,b,None,"withheld","incompatible_grain",CONFLICT_RULE,claims)
     if enable_address:
         pairs=defaultdict(dict)
         for r in rows(db,"""select p.*,a.address_role,a.address_line_1,a.address_line_2,a.address_line_3,a.town
@@ -213,12 +226,13 @@ def locations(db,w,orgs):
         candidates[r["target"]].append(r)
     site_basis={}
     for a,links in candidates.items():
-        explicit=[r for r in links if r["identifier_role"]=="same_record_cross_reference"]
+        explicit={r["rid"] for r in links if r["identifier_role"]=="same_record_cross_reference"}
+        sources={r["rid"] for r in links}
         for link in links:
             b=link["rid"]
-            direct=link in explicit
-            ambiguous=(link["observation_conflict"] or link["target_conflict"] or
-                       (len(explicit)>1 if direct else len(links)>1))
+            direct=link["identifier_role"]=="same_record_cross_reference"
+            ambiguous=(link["observation_conflict"] or link["target_conflict"] or link["source_conflict"] or
+                       (len(explicit)>1 if direct else len(sources)>1))
             compatible=link["kind"]=="service"
             shared_parent=bool(parents[a] and parents[a]==parents[b] and len(parents[a])==1)
             accepted=compatible and not ambiguous and (direct or shared_parent)

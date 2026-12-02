@@ -121,7 +121,8 @@ class Facts:
                        anchor_record_id=anchor, derived_identity_key=norm)
         return rid
 
-    def observe(self, rid, ns, row, id_field, kind, origin="independent_record", slots=(), retained_attributes=()):
+    def observe(self, rid, ns, row, id_field, kind, origin="independent_record", slots=(), retained_attributes=(),
+                interval_issue=None):
         primary = "provider_name" if origin == "embedded_endpoint" else "name"
         scalar = {target:calendar(row[k]) for k,target in DATE_FIELDS.items() if text(row.get(k))}
         label = next((row[k] for k in ("service_type","category","primary_category","provider_type") if text(row.get(k))), None)
@@ -186,6 +187,10 @@ class Facts:
             reason, fields = issue
             path = field(next(k for k in fields if text(row.get(k))))
             attrs.append((path,"observation_date_issue",1,"text",reason))
+        if interval_issue:
+            attrs.append(("Date", "observation_date_issue", 1, "text", interval_issue))
+            if state == "active":
+                state, scope = "unknown", "explicit"
         self.w.add("source_observation", source_observation_id=oid, source_record_id=rid,
                    source_edition_id=self.edition,observation_origin=origin,source_locator=self.locator,
                    occurrence_count=1,record_kind=kind,native_class_code=text(row.get("role")) or text(row.get("record_class")),
@@ -224,6 +229,13 @@ class Facts:
         if aid in self.seen_assertions:
             return
         self.seen_assertions.add(aid)
+        parsed = {field:calendar(value) for field,value in dates.items()}
+        start, end = parsed.get("legal_start_date"), parsed.get("legal_end_date")
+        if any(text(value) and parsed[field] is None for field, value in dates.items()) or (start and end and start > end):
+            # The date texts are already retained as native claim attributes on the observation.
+            self.w.add("source_attribute", source_attribute_id=key("st1",oid,path,"2"),
+                       source_observation_id=oid,source_field=path,attribute_key="relationship_date_issue",
+                       ordinal=2,value_type="text",value_text="invalid_applicable_interval",value_presence="value")
         self.w.add("source_relationship",assertion_id=aid,source_edition_id=self.edition,subject_record_id=rid,
                    target_record_id=target,subject_observation_id=oid,target_observation_id=target_obs,
                    assertion_comparison_key=bucket,assertion_comparison_scheme="endpoint-field-bucket-1",
@@ -231,7 +243,7 @@ class Facts:
                    source_field=path,native_relation_code=code,assertion_state="inactive" if ended else "active",
                    native_relation_label={"RE4":"IS COMMISSIONED BY","RE6":"IS OPERATED BY"}.get(code),
                    state_basis="product_scope",source_locator=self.locator,interpretation_kind=meaning,
-                   interpretation_rule=RULE,**{field:calendar(value) for field,value in dates.items()})
+                   interpretation_rule=RULE,**parsed)
 
     def product_rows(self, root, product, cache, source=None, metadata=None):
         self.product = product

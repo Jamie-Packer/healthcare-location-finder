@@ -1,6 +1,8 @@
 with candidates as (
     select s.rid, s.code, i.identifier_canonical, i.source_identifier_id as claim,
-           i.identifier_role, s.kind, s.category, s.observation_conflict
+           i.identifier_role, s.kind, s.category, s.observation_conflict,
+           count(distinct i.identifier_canonical) filter (where i.identifier_role = 'same_record_cross_reference')
+               over (partition by s.rid) > 1 as source_conflict
     from {{ ref('selected') }} s
     join {{ source('facts','source_identifier') }} i on i.source_observation_id = s.oid
     where s.ns = 'cqc_location'

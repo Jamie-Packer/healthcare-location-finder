@@ -281,17 +281,25 @@ def compare(db,build,previous=None,v1=None):
     report["identity_change_details"]=structural(db,w,old,build)
     report["semantic_inputs"]=semantic_delta(db,previous)
     for row in rows(db,f"""with a as ({signatures('old_')}),b as ({signatures('')}),
-        changes as (select id,reason,typ,a.sig previous,b.sig as current,
-          case when a.sig is null then 'added' when b.sig is null then 'absent'
-               when reason in ('membership_changed','provenance_changed','rule_changed') then reason
-               else 'attributes_changed' end kind
-          from a full join b using(id,reason,typ) where a.sig is distinct from b.sig)
-        select * from changes"""):
+        domains as (select id,reason,typ,a.sig previous,b.sig as current,
+            count(a.sig) over (partition by typ,id) > 0 was_present,
+            count(b.sig) over (partition by typ,id) > 0 is_present
+            from a full join b using(id,reason,typ))
+        select id,reason,typ,previous,current,
+            case when reason in ('membership_changed','provenance_changed','rule_changed') then reason
+                 else 'attributes_changed' end kind
+        from domains where was_present and is_present and previous is distinct from current
+        union all
+        select id,case when typ='assertion_field' then 'provider_text_changed'
+                       when is_present then 'introduced' else 'absent' end as reason,
+            typ,sha256(to_json(list(row(reason,previous) order by reason) filter(where previous is not null))),
+            sha256(to_json(list(row(reason,current) order by reason) filter(where current is not null))),
+            case when is_present then 'added' else 'absent' end kind
+        from domains where not (was_present and is_present) group by id,typ,is_present"""):
         reason,change=row["reason"],row["kind"]
         w.add("entity_changes",entity_change_id=key("ec1",old,build,row["typ"],row["id"],change,reason),
               previous_build_id=old,build_id=build,record_type=row["typ"],record_id=row["id"],
               change_kind=change,previous_fingerprint=row["previous"],fingerprint=row["current"],
-              change_reason="introduced" if change=="added" and row["typ"]!="assertion_field" else
-              "absent" if change=="absent" and row["typ"]!="assertion_field" else reason)
+              change_reason=reason)
     w.flush()
     return report
