@@ -85,6 +85,7 @@ def stage(db, raw, work, evaluation, bridge_path=None, *, projected=None, acquis
     if bridge_path:
         shutil.copyfile(bridge_path,cache/"ord-artifact.json")
     (work/"acquisition_status.json").write_text(json.dumps(ledger,indent=2),encoding="utf-8")
+    writer.flush()
     geography(db,raw,cache,facts,projected,acquisitions)
     writer.flush()
     (work/"coverage.json").write_text(json.dumps(facts.coverage,indent=2),encoding="utf-8")

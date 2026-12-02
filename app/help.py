@@ -84,7 +84,7 @@ st.markdown("""
 | match_string | Broad group keyword assistance from names, aliases, current associated organisations, postcodes and qualified codes. |
 | Evidence table, evidence ID, member and observation | The original claim path for a detail row. Filter witnesses show the evidence used by the selection. |
 
-Empty optional values appear as **Not recorded** in the preview and as null fields in exports. When importing CSV into a spreadsheet,
+Empty optional values appear as **Not recorded** in the preview and as null fields in exports. The on-screen list is paged, and every page can be opened or exported on its own. The summary export still contains every filtered group. When importing CSV into a spreadsheet,
 use text columns for identifiers. Excel and member exports have a 200,000-row limit. The exported selection metadata records the build,
 filters and filter-rule version.
 """)

@@ -173,7 +173,9 @@ def validate(db):
             and i.{pk} is not null or (i.{scope}='member_record' and not exists(select 1 from location_record l
             where l.location_group_id=e.location_group_id and l.source_record_id=i.source_record_id))
             or (e.organisation_id is not null and i.source_record_id is not null and not exists(select 1 from
-            organisation_record m where m.organisation_id=e.organisation_id and m.source_record_id=i.source_record_id))""")
+            organisation_record m where m.organisation_id=e.organisation_id and m.source_record_id=i.source_record_id))
+            or (e.location_group_id is not null and i.source_record_id is not null and not exists(select 1 from
+            location_record l where l.location_group_id=e.location_group_id and l.source_record_id=i.source_record_id))""")
     evidence=("source_record","source_observation","source_name","source_identifier","source_address","source_attribute","source_relationship")
     for table, in db.execute("select distinct evidence_table from resolution_evidence").fetchall():
         if table not in evidence:

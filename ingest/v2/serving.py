@@ -30,7 +30,7 @@ def interfaces(db, build):
         select case l.association_type when 'postcode' then 'postcode' else 'geography' end,
         case l.association_type when 'postcode' then 'postcode' else 'geography' end,e.entity_id,l.location_group_id,null,
         l.source_record_id,a.source_observation_id,case when a.source_address_id is not null then 'source_address' end,
-        a.source_address_id,l.entity_location_id,'entity_location',l.entity_location_id,'entity_id',e.display_name,
+        a.source_address_id,l.entity_location_id,'search_entity',e.entity_id,'display_name',e.display_name,
         case when l.association_type='postcode' then e.code else norm(e.display_name) end,null,
         case when l.association_type='postcode' then 'uk-postcode-1' else 'name-norm-1' end,
         l.derivation_rule,l.current_eligible,false,to_json([l.association_type,l.geography_basis,l.derivation_rule])

@@ -39,7 +39,7 @@ def linked_assertions(db, evaluation):
         with facts as (
             select distinct r.*,l.location_group_id gid,s.source_product_id product,
                 o.record_state subject_state, dates.subject_issue,
-                issue.source_attribute_id is not null malformed_relationship,
+                coalesce(issue.value_text='invalid_applicable_interval', false) malformed_relationship,
                 f.supported slot_supported, f.conflict slot_conflict,
                 coalesce(b.freshness,p.freshness,
                   case when s.source_product_id like 'maintained/%' then 'maintained_snapshot' else 'unknown' end) freshness,

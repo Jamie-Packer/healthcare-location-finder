@@ -237,3 +237,40 @@ st.json(filters)
     assert not run.exception and json.loads(run.json[0].value) == {}
     run.checkbox[1].check().run()
     assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:b"]}
+
+
+def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
+    from app.data import Catalogue
+
+    root = tmp_path / "catalogue"
+    root.mkdir()
+    groups = root / "location_group_export.parquet"
+    members = root / "member_filter.parquet"
+    with duckdb.connect() as db:
+        db.execute("""create table location_group_export as
+            select 'b' reference_build_id, 'g'||lpad(i::varchar,3,'0') location_group_id,
+                   'Group '||lpad(i::varchar,3,'0') display_name,
+                   null::varchar display_address, null::varchar display_town, null::varchar display_postcode,
+                   null::varchar grouping_postcode_compact, null::varchar country_names,
+                   null::varchar service_categories, 1 member_record_count, 1 identifier_unit_count,
+                   null::varchar associated_organisations, null::varchar qualified_identifiers,
+                   null::varchar geographies, 'fingerprint' member_set_fingerprint, 'match' match_string,
+                   'group-keywords-1' keyword_recipe_version, 'keyword-stopwords-1' stopword_policy_version
+            from range(101) t(i)""")
+        db.execute("""create table member_filter as
+            select reference_build_id, location_group_id, location_group_id source_record_id,
+                   'observation' source_observation_id, 'group' facet, location_group_id facet_value,
+                   display_name term_text, 'source_observation' evidence_table, location_group_id evidence_id,
+                   null::varchar address_id, null::varchar term_normalised
+            from location_group_export""")
+        db.execute("copy location_group_export to ? (format parquet)", [str(groups)])
+        db.execute("copy member_filter to ? (format parquet)", [str(members)])
+    files = {"location_group_export": groups, "member_filter": members}
+    monkeypatch.setattr("app.data.verified_asset", lambda *args: files[args[2]])
+    catalogue_ = Catalogue(root, {}, "abc")
+    total, first = catalogue.results(catalogue_, {})
+    later_total, second = catalogue.results(catalogue_, {}, 1)
+    assert total == later_total == 101
+    assert len(first) == 100 and len(second) == 1
+    assert set(first.location_group_id).isdisjoint(second.location_group_id)
+    assert second.iloc[0].location_group_id == "g100"

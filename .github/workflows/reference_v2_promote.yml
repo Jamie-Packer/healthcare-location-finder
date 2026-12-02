@@ -7,14 +7,16 @@ on:
         required: true
         type: string
       artifact:
-        required: true
+        required: false
         type: string
+        default: ""
       manifest_sha:
         required: true
         type: string
       expected_sha:
-        required: true
+        required: false
         type: string
+        default: ""
       run_id:
         type: string
       tag:

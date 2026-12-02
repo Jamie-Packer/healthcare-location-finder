@@ -261,11 +261,12 @@ def ledger(codes, entries, evaluation):
 
 
 def applicable_intervals(intervals, day):
-    """Select one typed interval per family. The source attributes retain the full list."""
+    """Select one typed interval per family. A parsed interval outranks an unparseable sibling."""
     selected = {}
-    malformed = set()
+    issues = {}
     for family in ("Legal", "Operational"):
         candidates = []
+        any_invalid = False
         for typ, raw_start, raw_end in intervals:
             if typ != family:
                 continue
@@ -273,11 +274,12 @@ def applicable_intervals(intervals, day):
             invalid = ((raw_start and start is None) or (raw_end and end is None) or
                        (start is not None and end is not None and start > end))
             if invalid:
-                rank = (1, 0, 0)
+                any_invalid = True
+                rank = (3, 0, 0)
             elif end is not None and end <= day:
-                rank = (3, -end.toordinal(), 0)
+                rank = (2, -end.toordinal(), 0)
             elif start is not None and start > day:
-                rank = (2, start.toordinal(), 0)
+                rank = (1, start.toordinal(), 0)
             else:
                 rank = (0, -start.toordinal() if start else 0, -end.toordinal() if end else -date.max.toordinal())
             candidates.append((rank, canonical([raw_start, raw_end]), raw_start, raw_end))
@@ -286,10 +288,12 @@ def applicable_intervals(intervals, day):
             key = family.lower()
             selected[key+"_start"] = raw_start
             selected[key+"_end"] = raw_end
-            if rank[0] == 1:
-                malformed.add(key)
+            if rank[0] == 3:
+                issues[key] = "invalid_applicable_interval"
+            elif any_invalid:
+                issues[key] = "unselected_invalid_interval"
     governing = "operational" if "operational_start" in selected else "legal"
-    return selected, governing in malformed
+    return selected, issues.get(governing)
 
 
 def include(facts, requests_, entries):
@@ -313,7 +317,7 @@ def include(facts, requests_, entries):
         row.update({key:value for field,key in (("AddrLn1","address_1"),("AddrLn2","address_2"),("AddrLn3","address_3"),
                    ("Town","town"),("PostCode","postcode"),("Country","country_name"),("UPRN","uprn"))
                    if (value:=record["premises"].get(field)) is not None})
-        dates, _ = applicable_intervals(record["dates"], facts.evaluation)
+        dates, _issue = applicable_intervals(record["dates"], facts.evaluation)
         row.update(dates)
         kind={"RC1":"organisation","RC2":"site"}.get(record["record_class"],"unknown")
         attributes = []
@@ -329,7 +333,7 @@ def include(facts, requests_, entries):
         for index,r in enumerate(record["relationships"]):
             target=facts.record("area_ods" if r["code"]=="RE5" else "ods",r["target"])
             label, interpretation = RELATIONSHIPS.get(r["code"],(None,"other"))
-            intervals, malformed = applicable_intervals(r["dates"], facts.evaluation)
+            intervals, issue = applicable_intervals(r["dates"], facts.evaluation)
             dates = {name+"_date": calendar(value) for name, value in intervals.items()}
             native=r["instance"]
             field="Rels.Rel"
@@ -339,11 +343,11 @@ def include(facts, requests_, entries):
             if aid in exact:
                 continue
             exact.add(aid)
-            if malformed:
+            if issue:
                 path = f"Rels.Rel[{index}].Date"
                 facts.w.add("source_attribute", source_attribute_id=key("st1",oid,path,"1"),
                     source_observation_id=oid, source_field=path, attribute_key="relationship_date_issue",
-                    ordinal=1, value_type="text", value_text="invalid_applicable_interval", value_presence="value")
+                    ordinal=1, value_type="text", value_text=issue, value_presence="value")
             facts.w.add("source_relationship",assertion_id=aid,
                 source_edition_id=eid,subject_record_id=rid,subject_observation_id=oid,target_record_id=target,
                 native_relationship_id=native,assertion_comparison_scheme=scheme,

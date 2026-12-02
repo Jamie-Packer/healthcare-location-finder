@@ -55,6 +55,7 @@ def verify_terms(db):
           when 'entity_alias' then to_json([n.source_field,coalesce(n.name_kind,t.derivation_rule)])
           when 'entity_identifier' then to_json([i.source_field,coalesce(i.identifier_role,t.derivation_rule)])
           when 'entity_location' then to_json([l.association_type,l.geography_basis,l.derivation_rule])
+          when 'search_entity' then to_json([l.association_type,l.geography_basis,l.derivation_rule])
           when 'source_name' then to_json([n.source_field,n.name_kind])
           when 'source_identifier' then to_json([i.source_field,i.identifier_role])
           when 'source_address' then to_json([a.source_field,a.address_role])
@@ -79,6 +80,8 @@ def verify_terms(db):
              "p.entity_id=t.entity_id and p.source_record_id is not distinct from t.source_record_id and p.identifier_value=t.term_text and p.identifier_system=t.identifier_system"),
         "entity_location":("entity_location_id","entity_id",
              "p.entity_id=t.entity_id and p.entity_location_id=t.entity_location_id and p.source_record_id=t.source_record_id and p.location_group_id=t.location_group_id and p.current_eligible"),
+        "search_entity":("entity_id","display_name",
+             "p.entity_id=t.entity_id and p.display_name=t.term_text"),
         "source_name":("source_name_id","name_text","p.source_name_id=t.claim_id and p.name_text=t.term_text"),
         "source_identifier":("source_identifier_id","identifier_value",
              "p.source_identifier_id=t.claim_id and p.identifier_value=t.term_text and p.identifier_system=t.identifier_system"),
@@ -94,6 +97,10 @@ def verify_terms(db):
         reject(db,"term projection owner",f"""select 1 from reference_term t anti join {table} p on
               p.{pk}=t.source_projection_id and ({match}) {condition}
               where t.source_projection_table={literal(table)}""")
+    reject(db,"term location route","""select 1 from reference_term t left join entity_location l using(entity_location_id)
+        where t.source_projection_table='search_entity' and (l.entity_location_id is null or l.entity_id<>t.entity_id
+        or l.source_record_id is distinct from t.source_record_id or l.location_group_id is distinct from t.location_group_id
+        or not l.current_eligible)""")
 
 
 def verify_groups(db):

@@ -116,7 +116,7 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
     code=codes[0]
     response=dict(code=code,name="Example community hospital",status="Active",record_class="RC2",
                   updated="2026-11-01",dates=[["Operational","2009-01-01",None]],
-                  roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],premises={},
+                  roles=[["RO148","0012",True,"Active",[["Operational","2009-01-01",None]]]],
                   relationships=[dict(code="RE6",instance="000828",status="Active",target="7A4",
                                       target_role="RO142",role_instance="0048",
                                       dates=[["Legal","2006-01-01","2008-01-01"],
@@ -124,8 +124,16 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
                                              ["Operational","2011-01-01","2012-01-01"]]),
                                  dict(code="RE6",instance="000830",status="Inactive",target="7A4",
                                       target_role="RO142",role_instance=None,dates=[["Legal","2000-01-01","2008-01-01"]]),
+                                 dict(code="RE6",instance="000831",status="Unknown",target="7A5",
+                                      target_role="RO142",role_instance="0050",
+                                      dates=[["Operational","not-a-date",None],
+                                             ["Operational","2020-01-01","2020-06-01"]]),
+                                 dict(code="RE6",instance="000832",status="Active",target="7A4",
+                                      target_role="RO142",role_instance="0051",
+                                      dates=[["Operational","2019-01-01","2019-06-01"]]),
                                  dict(code="RE5",instance="000829",status="Active",target="W001",
-                                      target_role="RO185",role_instance="0049",dates=[])])
+                                      target_role="RO185",role_instance="0049",dates=[])],
+                  premises={"PostCode":"TN24 0LZ"})
     entries={code:dict(bridge.blank(),lookup_outcome="success_nonempty",facts=response,last_success_at="2026-11-04T10:00:00Z",
                        last_attempt_at="2026-11-04T10:00:00Z",response_sha256=bridge.checksum(response))}
     artifact=tmp_path/"ord.json"
@@ -151,6 +159,21 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
                 where r.native_relationship_id='000828' and a.attribute_key='native_relationship_intervals'""").fetchone() == (
                 date(2009,1,1), None, bridge.canonical(response["relationships"][0]["dates"])
             )
+            assert db.execute("""select operational_start_date,operational_end_date,association_state,value_text
+                from source_relationship r join entity_location l using(assertion_id)
+                left join source_attribute a on a.source_observation_id=r.subject_observation_id
+                and a.source_field=r.source_locator||'.Date' and a.attribute_key='relationship_date_issue'
+                where r.native_relationship_id='000831'""").fetchone() == (
+                date(2020,1,1), date(2020,6,1), "historical", "unselected_invalid_interval")
+            assert db.execute("""select association_state,eligibility_basis from entity_location
+                join source_relationship using(assertion_id) where native_relationship_id='000832'""").fetchall() == [
+                ("conflicted", "conflicting_evidence")
+            ]
+            assert db.execute("""select postcode_lookup_outcome from source_address a
+                join source_edition e on e.source_edition_id=(
+                    select source_edition_id from source_observation o
+                    where o.source_observation_id=a.source_observation_id)
+                where e.source_product_id like 'ord/%' and a.postcode_compact='TN240LZ'""").fetchall() == [("current",)]
             facts.append(db.execute("""select r.assertion_id,l.association_state,l.freshness_state,
                     l.current_eligible,r.target_role_instance_id from entity_location l
                     join source_relationship r using(assertion_id) where r.native_relationship_id='000828'""").fetchall()[0])
@@ -310,3 +333,157 @@ def test_newer_blank_ods_association_supersedes_without_losing_evidence(stage_db
           join entity_location l using(assertion_id) where s.canonical_identifier='W99001'""").fetchall() == [
         ("RE4", True, False, "no_current_evidence")
     ]
+
+
+def edition(db, product):
+    return db.execute("select source_edition_id from source_edition where source_product_id=?", [product]).fetchall()[0][0]
+
+
+def test_later_complete_observation_beats_an_older_complete_pair(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, "ods/ets")
+    for code, rows in {
+        "SITE1": (("ALPHA CLINIC", "TN24 0LZ", "2020-01-01"), ("BETA CLINIC", "TN24 0LZ", "2026-06-01")),
+        "SITE2": (("SAME CLINIC", "SW1A 1AA", "2020-01-01"), ("SAME CLINIC", "TN24 0LZ", "2026-06-01")),
+    }.items():
+        record = facts.record("ods", code)
+        for name, postcode, updated in rows:
+            facts.locator = updated + code
+            facts.observe(record, "ods", dict(code=code, name=name, postcode=postcode, status="ACTIVE", updated=updated),
+                          "code", "site")
+    writer.flush()
+    resolve(stage_db)
+    selected = {code: (label, pc, conflict) for code, label, pc, conflict in stage_db.execute(
+        "select code, label, pc, observation_conflict from selected where code in ('SITE1','SITE2')").fetchall()}
+    assert selected["SITE1"] == ("BETA CLINIC", "TN240LZ", False)
+    assert selected["SITE2"] == ("SAME CLINIC", "TN240LZ", False)
+
+
+def test_other_service_address_keeps_the_current_mapping(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ciw/services"
+    facts.edition = edition(stage_db, "ciw/services")
+    facts.locator = "fixture:other-address"
+    facts.observe(facts.record("ciw_service", "W999999"), "ciw_service", dict(
+        name="Other Address Only Service", service_type="Care Home Service", status="Active",
+            other_service_postcodes="CF10 1AA"), "service_urn", "service")
+    writer.flush()
+    stage_db.execute("""update source_address set postcode_lookup_rule='nspl-1',
+        postcode_lookup_source_edition_id=(select source_edition_id from source_edition where source_product_id='ons/postcodes'),
+        postcode_lookup_outcome='unmatched'
+        where postcode_lookup_outcome='not_attempted' and postcode_compact is not null""")
+    stage_db.execute("""update source_address a set postcode_lookup_outcome=
+        case when p.terminated::boolean then 'terminated' else 'current' end
+        from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
+    resolve(stage_db)
+    assert stage_db.execute("select label, aid is null, pc is null from selected where code='W999999'").fetchone() == (
+        "Other Address Only Service", True, True)
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)
+
+
+def test_representative_follows_the_national_preference_matrix(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    pairs = (
+        ("Preference Scottish Hospital", "TN24 0LZ",
+         ("phs/hospitals", "phs_hospital", "HPREF", "site"),
+         ("care_inspectorate/services", "care_inspectorate_service", "CPREF", "service")),
+        ("Preference Welsh Practice", "ME7 8YH",
+         ("ods/wlhbsite", "ods", "WPREF", "site"),
+         ("ciw/services", "ciw_service", "WCIW", "service")),
+        ("Preference Northern Hospital", "CF10 1AA",
+         ("maintained/ni_hsc_hospitals", "hsc_seed_site", "NPREF", "site"),
+         ("rqia/services", "rqia_service", "RPREF", "service")),
+    )
+    for name, postcode, preferred, other in pairs:
+        for product, namespace, code, kind in (preferred, other):
+            facts.product = product
+            facts.edition = edition(stage_db, product)
+            facts.locator = code
+            facts.observe(facts.record(namespace, code), namespace,
+                          dict(code=code, name=name, postcode=postcode, status="ACTIVE", service_type="Care Home Service"),
+                          "code", kind)
+    writer.flush()
+    resolve(stage_db)
+    chosen = dict(stage_db.execute("""select g.display_name, e.source_product_id from location_group g
+        join source_name n on n.source_name_id=g.grouping_source_name_id
+        join source_observation o using(source_observation_id)
+        join source_edition e using(source_edition_id)
+        where g.display_name like 'Preference %'""").fetchall())
+    assert chosen == {
+        "Preference Scottish Hospital": "phs/hospitals",
+        "Preference Welsh Practice": "ods/wlhbsite",
+        "Preference Northern Hospital": "maintained/ni_hsc_hospitals",
+    }
+
+
+def test_name_address_conformance_rejects_operational_codes_and_punctuation(stage_db):
+    writer = Writer(stage_db)
+    facts = Facts(writer, DATE)
+    facts.product = "ods/ephp"
+    facts.edition = edition(stage_db, "ods/ephp")
+    for code in ("A1111", "B2222"):
+        facts.locator = code
+        facts.observe(facts.record("ods", code), "ods", dict(
+            code=code, name="Example Provider", address_1="1 High Street", town="Ashford",
+            postcode="TN24 0LZ", status="ACTIVE"), "code", "organisation")
+    for namespace, code, product in (
+            ("cqc_provider", "P-PUB1", "cqc/locations"), ("ciw_provider", "P-PUB2", "ciw/services")):
+        facts.product = product
+        facts.edition = edition(stage_db, product)
+        facts.locator = code
+        facts.observe(facts.record(namespace, code), namespace, dict(
+            provider_name="Shared Authority", address_1="---", town="Cardiff", postcode="CF10 1AA",
+            provider_ownership="Local Authority"), "code", "organisation", "embedded_endpoint")
+    writer.flush()
+    resolve(stage_db, enable_address=True)
+    organisations = dict(stage_db.execute("""select native_identifier, organisation_id from source_record
+        join organisation_record using(source_record_id) where native_identifier in ('A1111','B2222')""").fetchall())
+    assert organisations["A1111"] != organisations["B2222"]
+    assert stage_db.execute("""select count(*) from resolution_decision d join source_record r
+        on r.source_record_id in (d.left_record_id, d.right_record_id)
+        where d.reason_code='exact_name_address' and d.decision_outcome='accepted'
+        and r.native_identifier in ('A1111','B2222','P-PUB1','P-PUB2')""").fetchone()[0] == 0
+
+
+def test_group_alias_cannot_borrow_a_non_member_record(stage_db):
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)
+    stage_db.execute("begin transaction")
+    changed = stage_db.execute("""update entity_alias set alias_scope='entity', source_record_id=(
+            select s.source_record_id from source_record s
+            where not exists (select 1 from location_record l where l.source_record_id=s.source_record_id) limit 1)
+        where alias_id=(select min(a.alias_id) from entity_alias a join search_entity e using(entity_id)
+            where e.location_group_id is not null and a.source_record_id is not null)
+        returning alias_id""").fetchall()
+    assert changed
+    with pytest.raises(ValueError, match="entity_alias owner"):
+        validate(stage_db)
+    stage_db.execute("rollback")
+
+
+def test_classification_change_is_kept_beside_a_native_fact_change(v2_release, tmp_path):
+    raw = tmp_path / "raw"
+    shutil.copytree(ROOT / "dbt/fixtures", raw)
+    path = raw / "cqc/locations.csv"
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("1-101,"):
+            line = line.replace("Example Nursing Home", "Example Nursing Centre").replace(
+                ",Y,Adult social care,", ",N,Adult social care,", 1)
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    dest = tmp_path / "adjacent"
+    build(raw, dest, fixtures=True, previous=v2_release, now=datetime(2026, 12, 3, tzinfo=timezone.utc))
+    with duckdb.connect() as db:
+        record = db.execute("select source_record_id from read_parquet(?) where canonical_identifier='1-101'",
+                            [str(v2_release / "source_record.parquet")]).fetchone()[0]
+        reasons = {row[0] for row in db.execute(
+            "select change_reason from read_parquet(?) where record_type='source_record' and record_id=?",
+            [str(dest / "entity_changes.parquet"), record]).fetchall()}
+    assert {"native_fact_changed", "classification_changed"} <= reasons

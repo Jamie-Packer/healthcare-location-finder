@@ -231,3 +231,29 @@ def test_bridge_carries_surviving_site_and_direct_targets_across_universe_change
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="eligible lookup universe"):
         bridge.load(path, [code, added], branch="main")
+
+
+def test_reviewed_forward_accepts_a_prepared_build_after_promote_fails():
+    from ingest.v2.reviewed_run import check
+
+    class Api:
+        def __init__(self, conclusion):
+            self.conclusion = conclusion
+            self.repo = "example/reference"
+
+        def request(self, method, path, params=None, **kwargs):
+            if path == "/actions/workflows/refresh.yml":
+                return {"id": 9}
+            if path.endswith("/jobs"):
+                return {"jobs": [{"name": "build", "conclusion": self.conclusion},
+                                 {"name": "promote", "conclusion": "failure"}]}
+            if path.endswith("/artifacts"):
+                return {"artifacts": [{"name": "reference-v2-r12-a1", "expired": False,
+                                       "expires_at": "2099-01-01T00:00:00+00:00"}]}
+            return {"workflow_id": 9, "path": ".github/workflows/refresh.yml", "head_branch": "main",
+                    "head_repository": {"full_name": "Example/Reference"}, "status": "completed",
+                    "conclusion": "failure", "head_sha": "abc123"}
+
+    assert check(Api("success"), "12", "reference-v2-r12-a1", "main") == "abc123"
+    with pytest.raises(ValueError, match="successful publisher workflow"):
+        check(Api("failure"), "12", "reference-v2-r12-a1", "main")

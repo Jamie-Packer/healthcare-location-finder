@@ -113,8 +113,11 @@ def organisations(db,w,enable_address):
             role=grain(org[r["rid"]])
             if role=="unknown":
                 continue
-            token=tuple([role,r["norm"],r["pc"],r["address_role"]]+[normalise(r[k]) for k in
-                        ("address_line_1","address_line_2","address_line_3","town")])
+            street=[normalise(r[k]) for k in ("address_line_1","address_line_2","address_line_3")]
+            town=normalise(r["town"])
+            if not any(street) or not town:
+                continue
+            token=tuple([role,r["norm"],r["pc"],r["address_role"],*street,town])
             pairs[token].setdefault(r["rid"],r)
         for match in pairs.values():
             for a,b in combinations(match,2):
@@ -132,7 +135,7 @@ def organisations(db,w,enable_address):
         components={}
         for group in proposed.groups():
             companies=set().union(*(legal[r].keys() for r in group))
-            public={org[r]["code"] for r in group if org[r]["ns"]=="ods" and grain(org[r]) in ("public_nhs","statutory_other")}
+            public={org[r]["code"] for r in group if org[r]["ns"]=="ods" and grain(org[r]) in ("public_nhs","statutory_other","operational_provider")}
             grains={grain(org[r]) for r in group} - {"unknown"}
             components[proposed.root(group[0])]=(group, len(companies)>1 or len(public)>1 or len(grains)>1)
         for a,b,reason,claims in sorted(level,key=canonical):

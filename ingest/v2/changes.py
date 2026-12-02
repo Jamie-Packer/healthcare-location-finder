@@ -286,10 +286,9 @@ def compare(db,build,previous=None,v1=None):
                when reason in ('membership_changed','provenance_changed','rule_changed') then reason
                else 'attributes_changed' end kind
           from a full join b using(id,reason,typ) where a.sig is distinct from b.sig)
-        select * from changes qualify row_number() over(partition by id,typ,kind order by
-        case reason when 'native_fact_changed' then 0 when 'provider_text_changed' then 1 else 2 end,reason)=1"""):
+        select * from changes"""):
         reason,change=row["reason"],row["kind"]
-        w.add("entity_changes",entity_change_id=key("ec1",old,build,row["typ"],row["id"],change),
+        w.add("entity_changes",entity_change_id=key("ec1",old,build,row["typ"],row["id"],change,reason),
               previous_build_id=old,build_id=build,record_type=row["typ"],record_id=row["id"],
               change_kind=change,previous_fingerprint=row["previous"],fingerprint=row["current"],
               change_reason="introduced" if change=="added" and row["typ"]!="assertion_field" else

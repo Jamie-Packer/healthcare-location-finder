@@ -12,7 +12,7 @@ from ingest.v2.release_io import READ_ERRORS
 GUIDE = """
 1. Choose a country or service category to narrow the table.
 2. Search by organisation, location, geography, postcode or identifier. Select entries to apply them as filters.
-3. Open a group to see its source records, associations and records that matched the filters.
+3. Open a group to see its source records, associations and records that matched the filters. Move through the result pages to open or export any matching group.
 4. Download the selected groups and, for smaller selections, their member evidence.
 """
 
@@ -32,8 +32,8 @@ def find(_catalogue, digest, text, filters):
 
 
 @st.cache_data(max_entries=32, show_spinner=False)
-def results(_catalogue, digest, filters):
-    return reader.results(_catalogue, from_key(filters))
+def results(_catalogue, digest, filters, page):
+    return reader.results(_catalogue, from_key(filters), page)
 
 
 def discovery(catalogue, filters):
@@ -180,11 +180,20 @@ def render():
                 filters.pop("group")
                 filters.pop("text", None)
                 filters["postcode"] = [p[0] for p in postcodes]
-    count, preview = results(catalogue, catalogue.manifest_sha256, canonical_filters(filters))
+    stored = canonical_filters(filters)
+    count, preview = results(catalogue, catalogue.manifest_sha256, stored, 0)
+    if count > reader.PREVIEW_ROWS:
+        pages = (count + reader.PREVIEW_ROWS - 1) // reader.PREVIEW_ROWS
+        page_key = hashlib.sha256(repr(stored).encode()).hexdigest()
+        page = st.number_input("Result page", min_value=1, max_value=pages, value=1, step=1,
+                               key=f"page-{catalogue.manifest_sha256}-{page_key}") - 1
+        if page:
+            count, preview = results(catalogue, catalogue.manifest_sha256, stored, page)
     st.subheader(f"{count:,} suggested {'group' if count == 1 else 'groups'}")
     if count:
         if count > reader.PREVIEW_ROWS:
-            st.caption(f"Showing the first {reader.PREVIEW_ROWS:,}. The summary export includes all filtered groups.")
+            st.caption(f"Showing {len(preview):,} groups on this page. "
+                       "The summary export includes all filtered groups.")
         st.dataframe(preview.drop(columns=["location_group_id"]).fillna("Not recorded"),
                      hide_index=True,
                      column_config={"display_name": "Location", "display_postcode": "Postcode",

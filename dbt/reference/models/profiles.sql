@@ -20,11 +20,15 @@ select
     a.address_role,
     a.ordinal,
     concat_ws(' ', a.address_line_1, a.address_line_2, a.address_line_3, a.town) as street,
-    case e.source_product_id
-        when 'ods/ephpsite' then 3
-        when 'cqc/locations' then 2
-        when 'cqc/deactivated_locations' then 2
-        else 0
+    case
+        when e.source_product_id in (
+            'ods/ets','ods/wlhbsite','ods/epraccur','ods/npraccur',
+            'phs/hospitals','phs/gp_practices','maintained/ni_hsc_hospitals') then 1
+        when e.source_product_id in (
+            'cqc/locations','cqc/deactivated_locations','ciw/services',
+            'care_inspectorate/services','rqia/services') then 2
+        when e.source_product_id = 'ods/ephpsite' then 3
+        else 4
     end as pref
 from {{ source('facts','source_observation') }} o
 join {{ source('facts','source_record') }} r using (source_record_id)
@@ -33,3 +37,5 @@ left join {{ source('facts','source_name') }} n
     on n.source_observation_id = o.source_observation_id and n.name_kind = 'primary'
 left join {{ source('facts','source_address') }} a
     on a.source_observation_id = o.source_observation_id
+   and ((o.record_kind = 'organisation' and a.address_role in ('provider_registered','provider_contact'))
+        or (o.record_kind <> 'organisation' and a.address_role in ('service_location','service_base')))

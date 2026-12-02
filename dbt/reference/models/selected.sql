@@ -25,9 +25,10 @@ eligible as (
     select *, count(distinct oid) filter (where latest_comparable_date is null or comparable_date = latest_comparable_date)
         over (partition by rid) > 1 as observation_conflict
     from preferred
+    where latest_comparable_date is null or comparable_date = latest_comparable_date
 )
 select * from eligible
 qualify row_number() over (
     partition by rid order by
-        norm, pc, street, ordinal, label, comparable_date desc nulls last, nid, aid, oid
+        comparable_date desc nulls last, norm, pc, street, ordinal, label, nid, aid, oid
 ) = 1

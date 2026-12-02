@@ -102,13 +102,14 @@ def scope(db, filters, selection=()):
         join matched_groups using(reference_build_id,location_group_id)""")
 
 
-def results(catalogue, filters):
+def results(catalogue, filters, page=0):
     with query(catalogue, "member_filter", "location_group_export") as db:
         scope(db, filters)
         total = db.execute("select count(*) from summary").fetchall()[0][0]
         preview = db.execute(f"""select location_group_id, display_name, display_postcode, display_town,
                country_names, service_categories, member_record_count
-               from summary order by {SUMMARY_ORDER} limit {PREVIEW_ROWS}""").df()
+               from summary order by {SUMMARY_ORDER} limit {PREVIEW_ROWS} offset ?""",
+               [max(page, 0) * PREVIEW_ROWS]).df()
     return total, preview
 
 
