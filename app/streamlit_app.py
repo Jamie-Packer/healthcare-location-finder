@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from theme import apply_theme
+from app.theme import apply_theme
 
 ICON = Path(__file__).resolve().parent / "assets" / "favicon.svg"
 
@@ -34,6 +34,7 @@ if _version_tuple(st.__version__) < (1, 48):
     st.stop()
 
 apply_theme()
+st.session_state["navigation_ready"] = True
 
 st.navigation(
     [

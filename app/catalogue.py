@@ -1,0 +1,187 @@
+"""Bound DuckDB queries and exports over verified serving and evidence files."""
+
+from contextlib import contextmanager
+from io import BytesIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import duckdb
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+
+from ingest.v2.filters import FILTER_VERSION, canonical_filters, witnesses
+from ingest.v2.identity import normalise
+from ingest.v2.storage import literal
+
+MAX_DETAIL_ROWS = 200_000
+MAX_EXCEL_ROWS = 200_000
+PREVIEW_ROWS = 100
+SERVING = ("search_entity", "organisation", "member_filter", "location_group_export")
+DETAIL_ORDER = "location_group_id, source_record_id, detail_kind, evidence_id, value_text"
+SUMMARY_ORDER = "display_name, location_group_id"
+
+
+@contextmanager
+def query(catalogue, *tables):
+    # Parquet projection and predicate pushdown keep wide evidence off the hot path.
+    with duckdb.connect() as db:
+        db.execute("set threads=2")
+        db.execute("set enable_progress_bar=false")
+        db.create_function("norm", normalise, ["VARCHAR"], "VARCHAR", null_handling="special")
+        for name in tables:
+            db.execute(f"create view {name} as select * from read_parquet({literal(catalogue.asset(name))})")
+        yield db
+
+
+def find(catalogue, text, facets):
+    value = normalise(text)
+    if not value:
+        return []
+    sql, params = witnesses({**facets, "text": text})
+    with query(catalogue, *SERVING) as db:
+        # Discover a typed entity or a member-scoped name/code. The match mode
+        # controls whether choosing a group also applies the original member term.
+        return db.execute(f"""
+            with member_hits as (select distinct location_group_id from ({sql})),
+                 matching as (
+                    select e.entity_id, e.entity_type, e.display_name, e.code, e.code_system,
+                           e.location_group_id, e.location_group_count,
+                           o.organisation_name_group_key, false member_match
+                    from search_entity e left join organisation o using(organisation_id)
+                    where e.entity_type <> 'location_group'
+                    and (contains(norm(e.search_text), ?) or contains(upper(e.search_text), ?)
+                         or contains(upper(e.code), ?))
+                    union all
+                    select e.entity_id, e.entity_type, e.display_name, s.display_postcode,
+                           null, e.location_group_id, e.location_group_count, null, true
+                    from member_hits m join search_entity e using(location_group_id)
+                    join location_group_export s using(location_group_id)
+                 )
+            select entity_id, entity_type, display_name, code, location_group_id, location_group_count,
+                   organisation_name_group_key, member_match
+            from matching order by (norm(display_name) = ?) desc, display_name, entity_type, entity_id
+            limit 50
+        """, [*params, value, text.strip().upper(), value.replace(" ", ""), value]).fetchall()
+
+
+def same_name(catalogue, key):
+    with query(catalogue, "search_entity", "organisation") as db:
+        return db.execute("""select e.entity_id,e.display_name,e.code,e.location_group_count
+            from search_entity e join organisation o using(organisation_id)
+            where o.organisation_name_group_key = ?
+            order by e.display_name,e.entity_id""", [key]).fetchall()
+
+
+def scope(db, filters, selection=()):
+    sql, params = witnesses(filters)
+    db.execute("create temporary table matched_members as " + sql, params)
+    db.execute("create temporary table matched_groups as select distinct reference_build_id,location_group_id from matched_members")
+    if selection:
+        db.execute("delete from matched_groups where location_group_id not in (select unnest(?))", [list(selection)])
+    db.execute("""create temporary view summary as select s.* from location_group_export s
+        join matched_groups using(reference_build_id,location_group_id)""")
+
+
+def results(catalogue, filters):
+    with query(catalogue, "member_filter", "location_group_export") as db:
+        scope(db, filters)
+        total = db.execute("select count(*) from summary").fetchall()[0][0]
+        preview = db.execute(f"""select location_group_id, display_name, display_postcode, display_town,
+               country_names, service_categories, member_record_count
+               from summary order by {SUMMARY_ORDER} limit {PREVIEW_ROWS}""").df()
+    return total, preview
+
+
+def detail_view(db, filters):
+    facet_witness = "where false" if not canonical_filters(filters) else ""
+    db.execute(f"""create temporary view detail as
+        select d.* from group_member_detail d join matched_groups using(reference_build_id,location_group_id)
+        union all
+        select reference_build_id,location_group_id,source_record_id,source_observation_id,
+            'filter_witness',evidence_table,evidence_id,facet,term_text,null,null,null,true,{literal(FILTER_VERSION)}
+        from matched_members join matched_groups using(reference_build_id,location_group_id) {facet_witness}""")
+
+
+def detail(catalogue, filters, group):
+    with query(catalogue, "member_filter", "location_group_export", "group_member_detail") as db:
+        scope(db, filters, (group,))
+        detail_view(db, filters)
+        return db.execute(f"select * from detail order by {DETAIL_ORDER}").df()
+
+
+def related_claims(catalogue, ids):
+    with query(catalogue, "source_relationship", "source_edition") as db:
+        return db.execute("""select r.*, e.publisher, e.source_product_id, e.published_date
+            from source_relationship r join source_edition e using(source_edition_id)
+            where assertion_id in (select unnest(?)) order by assertion_id""", [list(ids)]).df()
+
+
+def historical(catalogue, text):
+    value = normalise(text)
+    if not value:
+        return None
+    with query(catalogue, "reference_term") as db:
+        return db.execute("""select reference_build_id, reference_term_id, term_text, term_kind, evidence_scope,
+                identifier_system, source_record_id, source_observation_id, claim_table, claim_id
+            from reference_term where is_historical and
+            (contains(term_normalised, ?) or contains(upper(term_text), ?))
+            order by term_text, source_record_id, reference_term_id limit 100""",
+            [value, text.strip().upper()]).df()
+
+
+def excel(db, summary, detail_sql, metadata):
+    book = Workbook(write_only=True)
+    for label, sql in (("Groups", summary), ("Member detail", detail_sql)):
+        if sql is None:
+            continue
+        sheet = book.create_sheet(label)
+        result = db.execute(sql)
+        sheet.append([field[0] for field in result.description])
+        while batch := result.fetchmany(4096):
+            for row in batch:
+                values = []
+                for value in row:
+                    if isinstance(value, str):
+                        cell = WriteOnlyCell(sheet, value=value)
+                        cell.data_type = "s"
+                        values.append(cell)
+                    else:
+                        values.append(value)
+                sheet.append(values)
+    sheet = book.create_sheet("Selection")
+    for name, value in metadata.items():
+        sheet.append([name, json.dumps(value, ensure_ascii=False)])
+    stream = BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def exports(catalogue, filters, selection, include_detail, include_excel):
+    tables = ["member_filter", "location_group_export"]
+    if include_detail:
+        tables.append("group_member_detail")
+    with query(catalogue, *tables) as db, TemporaryDirectory() as tmp:
+        scope(db, filters, selection)
+        summary_sql = f"select * from summary order by {SUMMARY_ORDER}"
+        count = db.execute("select count(*) from summary").fetchall()[0][0]
+        detail_count = 0
+        detail_sql = None
+        if include_detail:
+            detail_view(db, filters)
+            detail_count = db.execute("select count(*) from detail").fetchall()[0][0]
+            if detail_count <= MAX_DETAIL_ROWS:
+                detail_sql = f"select * from detail order by {DETAIL_ORDER}"
+        metadata = dict(reference_build_id=catalogue.manifest["build_id"], manifest_sha256=catalogue.manifest_sha256,
+                        filter_rule=FILTER_VERSION, filters=dict(canonical_filters(filters)),
+                        selected_groups=list(selection), summary_rows=count, member_detail_rows=detail_count)
+        files = {}
+        for name, sql in (("groups.csv", summary_sql), ("members.csv", detail_sql)):
+            if sql:
+                dest = Path(tmp) / name
+                db.execute(f"copy ({sql}) to {literal(dest)} (format csv, header true)")
+                files[name] = dest.read_bytes()
+        if include_excel and count + detail_count <= MAX_EXCEL_ROWS:
+            files["locations.xlsx"] = excel(db, summary_sql, detail_sql, metadata)
+        files["selection.json"] = json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8")
+        return files, detail_count

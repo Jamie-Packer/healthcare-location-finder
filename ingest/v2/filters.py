@@ -1,13 +1,14 @@
 """Member-level search predicates and attributed filter witnesses."""
 
-from .identity import normalise
+from .identity import normalise, postcode
+from .storage import literal
 
 FILTER_VERSION="member-filter-1"
 FACETS=("country","category","organisation","postcode","area","group")
 
 
 def create_index(db,build):
-    db.execute("""create view member_filter as
+    db.execute(f"""create view member_filter as
         select d.reference_build_id,d.location_group_id,d.source_record_id,d.source_observation_id,
         case d.detail_kind when 'category' then 'category' when 'name' then 'name' else 'identifier' end facet,
         d.value_text facet_value,d.value_text term_text,d.evidence_table,d.evidence_id,null::varchar address_id
@@ -15,27 +16,29 @@ def create_index(db,build):
         union all select d.reference_build_id,d.location_group_id,d.source_record_id,d.source_observation_id,
         'group',d.location_group_id,g.display_name,'source_observation',d.source_observation_id,null
         from details d join location_group g using(location_group_id) where detail_kind='category'
-        union all select ?,l.location_group_id,l.source_record_id,m.selected_observation_id,
+        union all select {literal(build)},l.location_group_id,l.source_record_id,m.selected_observation_id,
         case when e.entity_type='country' then 'country' when e.entity_type='organisation' then 'organisation'
         when e.entity_type='postcode' then 'postcode' else 'area' end,
         case when e.entity_type in ('postcode','country') then e.display_name else e.entity_id end,e.display_name,
         'entity_location',l.entity_location_id,l.source_address_id from entity_location l join search_entity e using(entity_id)
         join location_record m on m.location_group_id=l.location_group_id and m.source_record_id=l.source_record_id
-        where l.current_eligible and l.association_type<>'self'""".replace("select ?,","select "+literal_build(build)+","))
-
-
-def literal_build(value):
-    from .storage import literal
-    return literal(value)
+        where l.current_eligible and l.association_type<>'self'""")
 
 
 def canonical_filters(filters):
     unknown=set(filters)-set(FACETS)-{"text"}
     if unknown:
         raise ValueError("Unknown facets")
-    return tuple((k,tuple(sorted(set(v for v in filters.get(k,[]) if v)))) for k in FACETS
-                 if filters.get(k))+ (("text",(normalise(filters["text"]),)),) if normalise(filters.get("text")) else tuple(
-                     (k,tuple(sorted(set(filters[k])))) for k in FACETS if filters.get(k))
+    output = []
+    for facet in FACETS:
+        values = {v for v in filters.get(facet, ()) if v}
+        if facet == "postcode":
+            values = {postcode(v) or v.strip().upper() for v in values}
+        if values:
+            output.append((facet, tuple(sorted(values))))
+    if value := normalise(filters.get("text")):
+        output.append(("text", (value,)))
+    return tuple(output)
 
 
 def witnesses(filters):
@@ -43,8 +46,9 @@ def witnesses(filters):
     args=[]
     for facet,values in canonical_filters(filters):
         if facet=="text":
-            clause="contains(norm(term_text),?)"
-            args.extend(values)
+            clause="""((facet in ('name','identifier') and contains(norm(term_text),?))
+                      or (facet='postcode' and contains(facet_value,?)))"""
+            args.extend((values[0], values[0].replace(" ", "")))
         else:
             clause="facet=? and facet_value in ("+",".join("?" for _ in values)+")"
             args.extend((facet,*values))
