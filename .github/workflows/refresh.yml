@@ -69,6 +69,9 @@ jobs:
       contents: read
       actions: read
     outputs:
+      failure_detail: ${{ steps.prepare.outputs.failure_detail }}
+      comparison_kind: ${{ steps.prepare.outputs.comparison_kind }}
+      review_required: ${{ steps.prepare.outputs.review_required }}
       degraded: ${{ steps.prepare.outputs.degraded }}
       reasons: ${{ steps.prepare.outputs.reasons }}
       action: ${{ steps.prepare.outputs.action }}
@@ -117,7 +120,10 @@ jobs:
 
   promote:
     needs: build
-    if: needs.build.outputs.action == 'prepared' && (github.event_name == 'schedule' || inputs.release_kind != 'artifact')
+    if: >-
+      needs.build.outputs.action == 'prepared' &&
+      ((github.event_name == 'schedule' && needs.build.outputs.comparison_kind == 'adjacent_v2') ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_kind != 'artifact'))
     permissions:
       actions: read
       contents: write
@@ -161,21 +167,26 @@ jobs:
           REVIEWED_RESULT: ${{ needs.reviewed.result }}
           DEGRADED: ${{ needs.build.outputs.degraded || needs.reviewed.outputs.degraded }}
           REASONS: ${{ needs.build.outputs.reasons || needs.reviewed.outputs.reasons }}
+          FAILURE_DETAIL: ${{ needs.build.outputs.failure_detail || needs.promote.outputs.failure_detail || needs.reviewed.outputs.failure_detail }}
+          REVIEW_REQUIRED: ${{ github.event_name == 'schedule' && needs.build.outputs.review_required == 'true' }}
         with:
           script: |
             const results = [process.env.BUILD_RESULT, process.env.PROMOTE_RESULT, process.env.REVIEWED_RESULT];
             const failed = results.some(value => ['failure', 'cancelled'].includes(value));
             const degraded = process.env.DEGRADED === 'true';
+            const reviewRequired = process.env.REVIEW_REQUIRED === 'true';
             const title = 'Reference v2 refresh needs attention';
             const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state: 'open', per_page: 100});
             const existing = issues.find(issue => issue.title === title && !issue.pull_request);
-            if (failed || degraded) {
-              const body = [failed ? 'Reference preparation or promotion failed. Check the run before retrying.' :
+            if (failed || degraded || reviewRequired) {
+              const body = [reviewRequired ? 'Automatic publication stopped because no adjacent comparison is available. Review the prepared artifact and use manual forward promotion.' :
+                failed ? 'Reference preparation or promotion failed. Check the run before retrying.' :
                 'Reference preparation completed with degraded coverage. Valid core publication is permitted.',
-                process.env.REASONS || '', '',
+                process.env.FAILURE_DETAIL || '', process.env.REASONS || '', '',
                 `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`].join('\n');
               if (existing) await github.rest.issues.createComment({...context.repo, issue_number: existing.number, body});
               else await github.rest.issues.create({...context.repo, title, body});
+              if (reviewRequired) core.setFailed('Manual review required before publication');
               if (degraded) core.setFailed('Degraded reference coverage: ' + process.env.REASONS);
             } else if (existing && (process.env.PROMOTE_RESULT === 'success' || process.env.REVIEWED_RESULT === 'success' || '${{ needs.build.outputs.action }}' === 'skip')) {
               await github.rest.issues.createComment({...context.repo, issue_number: existing.number,

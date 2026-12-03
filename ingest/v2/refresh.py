@@ -116,11 +116,19 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
                            acquisition_warnings=acquisition_warnings)
         data=json.loads(report.read_text(encoding="utf-8"))
         reasons = data.get("degradation_reasons", [])
-        summary("Reference refresh", ["Prepared candidate" if identifier else "Compatible outputs unchanged", *reasons])
+        comparison_kind = ""
+        review_required = False
         if identifier:
-            data.update(action="prepared",manifest_sha=sha256_file(out/"manifest.json"))
+            manifest = json.loads((out/"manifest.json").read_bytes())
+            comparison_kind = manifest["comparison_kind"]
+            review_required = comparison_kind != "adjacent_v2"
+            data.update(action="prepared",manifest_sha=sha256_file(out/"manifest.json"),
+                        comparison_kind=comparison_kind, review_required=review_required)
             write_json(report,data)
+        review_note = ["Manual forward promotion required: no adjacent comparison is available."] if review_required else []
+        summary("Reference refresh", ["Prepared candidate" if identifier else "Compatible outputs unchanged", *reasons, *review_note])
         output_fields(action="prepared" if identifier else "skip", degraded=str(bool(reasons)).lower(),
+                      comparison_kind=comparison_kind, review_required=str(review_required).lower(),
                       reasons="; ".join(reasons), expected_sha=sha or "",
                       manifest_sha=sha256_file(out/"manifest.json") if identifier else "",
                       build_id=identifier or "", artifact=f"reference-v2-r{os.getenv('GITHUB_RUN_ID','local')}-a{os.getenv('GITHUB_RUN_ATTEMPT','1')}")
@@ -197,9 +205,10 @@ def main():
             print(f"Prepared {value}" if value else "Compatible outputs remain current.")
     except Exception as exc:
         data = json.loads(args.report.read_text()) if args.report.is_file() else {}
-        detail = failure_detail(exc)
+        detail = " ".join(failure_detail(exc).split())
         data.update(action="fail", failure_type=type(exc).__name__, failure_detail=detail)
         write_json(args.report,data)
+        output_fields(action="fail", failure_detail=detail[:4000])
         summary("Reference refresh failed", [detail])
         raise SystemExit(f"Reference refresh failed: {detail}") from None
 

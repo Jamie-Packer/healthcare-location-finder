@@ -483,12 +483,21 @@ def test_contract_upgrade_refresh_does_not_reuse_old_cache_and_promotes_monotoni
         return build(fixture_raw, out, fixtures=True, **kwargs)
 
     monkeypatch.setattr(refresh, "build", fixture_build)
+    outputs = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
     root, report = tmp_path / "candidate", tmp_path / "report.json"
     refresh.refresh(api, root, report, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
     assert json.loads((root / "release_diff.json").read_text())["comparison_kind"] == "incompatible_baseline"
+    assert "comparison_kind=incompatible_baseline" in outputs.read_text()
+    assert "review_required=true" in outputs.read_text()
     m = stable_metadata(root)
     (root / "manifest.json").write_text(json.dumps(m))
     monkeypatch.setattr(promote, "verify", lambda *args: m)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    with pytest.raises(ValueError, match="Scheduled publication requires an adjacent comparison"):
+        promote.publish(api, expected="b" * 40, expected_manifest=digest((root / "manifest.json").read_bytes()), root=root, work=tmp_path)
+    assert api.releases == {} and api.sha == "b" * 40
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     promote.publish(api, expected="b" * 40, expected_manifest=digest((root / "manifest.json").read_bytes()), root=root, work=tmp_path)
     upgraded = read_pointer(api.raw, fingerprint(), previous=(7, digest(json.dumps(pointer).encode())))
     assert upgraded["promotion_sequence"] == 8 and upgraded["previous_contract_sha256"] == "a" * 64
@@ -537,6 +546,8 @@ def test_failure_report_retains_acquisition_details(tmp_path, monkeypatch):
     from ingest.v2.errors import PipelineError
 
     report = tmp_path / "diagnostics.json"
+    outputs = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
     monkeypatch.setattr(sys, "argv", ["refresh", "--out", str(tmp_path / "out"), "--report", str(report)])
     monkeypatch.setattr(refresh, "GitHub", lambda *args: None)
 
@@ -551,6 +562,7 @@ def test_failure_report_retains_acquisition_details(tmp_path, monkeypatch):
     data = json.loads(report.read_text())
     assert data["action"] == "fail" and data["sources"][0]["failure_detail"].endswith("HTTP 503")
     assert data["failure_detail"] == "Required products unavailable: ods/ets"
+    assert "failure_detail=Required products unavailable: ods/ets" in outputs.read_text()
 
 
 def test_daylight_artifact_failure_is_visible_with_usable_release_cache(tmp_path, monkeypatch):
@@ -575,3 +587,70 @@ def test_daylight_artifact_failure_is_visible_with_usable_release_cache(tmp_path
     assert preflight(current, ledger, previous, date(2026, 12, 2), False)
     assert not preflight(dict(current, acquisition_warnings=warnings), ledger, previous, date(2026, 12, 2), False)
     assert not preflight(dict(current, ord_bridge_enabled=False), ledger, previous, date(2026, 12, 2), False)
+
+
+@pytest.mark.parametrize("comparison", ["first_v2", "incompatible_baseline", None, "unknown"])
+def test_first_or_uncompared_build_cannot_publish_on_schedule(v2_release, tmp_path, monkeypatch, comparison):
+    api = Writer()
+    m = stable_metadata(v2_release)
+    if comparison is None:
+        m.pop("comparison_kind")
+    else:
+        m["comparison_kind"] = comparison
+    root = tmp_path / "candidate"
+    root.mkdir()
+    (root / "manifest.json").write_text(json.dumps(m))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    with pytest.raises(ValueError, match="Scheduled publication requires an adjacent comparison"):
+        promote.publish(api, expected=None, expected_manifest=digest((root / "manifest.json").read_bytes()), root=root)
+    assert api.raw is None and api.releases == {}
+
+
+def test_adjacent_scheduled_update_requires_the_actual_channel_baseline(v2_release, tmp_path, monkeypatch):
+    api = Writer()
+    m = stable_metadata(v2_release)
+    root = tmp_path / "candidate"
+    root.mkdir()
+    for name in (*m["assets"], *m["metadata"]):
+        (root / name).write_bytes(b"fixture")
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps(m))
+    monkeypatch.setattr(promote, "verify", lambda *args: m)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    promote.publish(api, expected=None, expected_manifest=digest(manifest.read_bytes()), root=root)
+    previous_raw, previous_sha = api.pointer()
+    previous = m["build_id"]
+    m = dict(m, build_id="20261203T090000Z-123456789abc-r62-a1", built_at="2026-12-03T09:00:00Z",
+             evaluation_date="2026-12-03", producing_run="62", producing_attempt="1", comparison_kind="adjacent_v2")
+    manifest.write_text(json.dumps(m))
+    diff = root / "release_diff.json"
+    diff.write_text(json.dumps({"comparison_kind": "adjacent_v2", "previous_build_id": "unrelated"}))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    with pytest.raises(ValueError, match="does not reference the current accepted build"):
+        promote.publish(api, expected=previous_sha, expected_manifest=digest(manifest.read_bytes()), root=root)
+    assert api.pointer() == (previous_raw, previous_sha) and len(api.releases) == 1
+    diff.write_text(json.dumps({"comparison_kind": "adjacent_v2", "previous_build_id": previous}))
+    promote.publish(api, expected=previous_sha, expected_manifest=digest(manifest.read_bytes()), root=root)
+    assert json.loads(api.raw)["promotion_sequence"] == 2
+
+
+def test_promotion_failure_emits_safe_cause_for_issue(tmp_path, monkeypatch):
+    import sys
+    import requests
+
+    monkeypatch.setattr(sys, "argv", ["promote", "--kind", "forward", "--root", str(tmp_path)])
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
+    monkeypatch.setattr(promote, "GitHub", lambda *args: None)
+    (tmp_path / "manifest.json").write_text("{}")
+    response = requests.Response()
+    response.status_code = 403
+
+    def fail(*args, **kwargs):
+        raise requests.HTTPError("https://example.invalid/?token=secret", response=response)
+
+    monkeypatch.setattr(promote, "publish", fail)
+    with pytest.raises(SystemExit, match="HTTPError HTTP 403"):
+        promote.main()
+    assert "failure_detail=HTTPError HTTP 403" in (tmp_path / "outputs").read_text()
+    assert "secret" not in (tmp_path / "outputs").read_text()

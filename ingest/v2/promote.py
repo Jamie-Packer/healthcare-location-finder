@@ -13,6 +13,7 @@ from .github import GitHub
 from .package import asset, validate_manifest, verify
 from .release_io import bound_manifest, parse_pointer, repository
 from .operations import workflow_status, summary
+from .errors import PipelineError, failure_detail
 
 ASSET_LIMIT = 2_147_483_648
 
@@ -23,12 +24,12 @@ def check_build(manifest, kind):
         if (manifest["data_scope"] != "full" or not manifest["required_core_complete"]
                 or manifest.get("acquisition_mode") != "checked"
                 or manifest["worktree_dirty"] or manifest["validation_result"] != "passed"):
-            raise ValueError("Candidate is ineligible for the stable channel")
+            raise PipelineError("Candidate is ineligible for the stable channel")
         build_time, commit, run, attempt = manifest["build_id"].split("-")
         if (manifest["commit"][:12] != commit or run != "r" + str(manifest["producing_run"])
                 or attempt != "a" + str(manifest["producing_attempt"])
                 or datetime.fromisoformat(manifest["built_at"]).strftime("%Y%m%dT%H%M%SZ") != build_time):
-            raise ValueError("Production build metadata does not match its identifier")
+            raise PipelineError("Production build metadata does not match its identifier")
     return tag
 
 
@@ -36,21 +37,21 @@ def release_inventory(root, manifest):
     files = {name: root / name for name in (*manifest["assets"], *manifest["metadata"], "manifest.json")}
     records = {name: asset(path) for name, path in files.items()}
     if any(info["bytes"] >= ASSET_LIMIT for info in records.values()):
-        raise ValueError("An asset exceeds the release size limit")
+        raise PipelineError("An asset exceeds the release size limit")
     return files, records
 
 
 def check_remote(api, items, expected, scratch, partial=False):
     if not items.keys() <= expected.keys() or (not partial and items.keys() != expected.keys()):
-        raise ValueError("Release asset inventory differs from the reviewed package")
+        raise PipelineError("Release asset inventory differs from the reviewed package")
     for name, item in items.items():
         record = expected[name]
         if item["size"] != record["bytes"]:
-            raise ValueError(f"Existing release bytes differ for {name}")
+            raise PipelineError(f"Existing release bytes differ for {name}")
         remote_digest = item.get("digest")
         if remote_digest:
             if remote_digest != "sha256:" + record["sha256"]:
-                raise ValueError(f"Existing release bytes differ for {name}")
+                raise PipelineError(f"Existing release bytes differ for {name}")
         else:
             path = scratch / name
             api.release_asset(item, path, record)
@@ -59,7 +60,7 @@ def check_remote(api, items, expected, scratch, partial=False):
 
 def stage_release(api, root, expected_manifest, kind, scratch):
     if expected_manifest != sha256_file(root/"manifest.json"):
-        raise ValueError("Artifact manifest differs from the reviewed digest")
+        raise PipelineError("Artifact manifest differs from the reviewed digest")
     manifest = verify(root)
     tag = check_build(manifest, kind)
     files, records = release_inventory(root, manifest)
@@ -69,7 +70,7 @@ def stage_release(api, root, expected_manifest, kind, scratch):
     if release is None:
         release = api.create_draft(tag, manifest["commit"], body, prerelease)
     if release["prerelease"] != prerelease or release["body"] != body:
-        raise ValueError("The existing tag belongs to a different release package")
+        raise PipelineError("The existing tag belongs to a different release package")
     items = api.assets(release)
     check_remote(api, items, records, scratch, partial=release["draft"])
     if release["draft"]:
@@ -78,26 +79,26 @@ def stage_release(api, root, expected_manifest, kind, scratch):
         check_remote(api, api.assets(release), records, scratch)
         release = api.publish(release)
     if release["draft"] or release["prerelease"] != prerelease:
-        raise ValueError("The completed release has unexpected visibility")
+        raise PipelineError("The completed release has unexpected visibility")
     return manifest, records["manifest.json"]["sha256"]
 
 
 def existing_release(api, tag, expected_manifest, scratch):
     if release_tag(tag.removeprefix("reference-v2-")) != tag:
-        raise ValueError("Rollback requires a stable reference tag")
+        raise PipelineError("Rollback requires a stable reference tag")
     release = api.release(tag)
     if not release or release["draft"] or release["prerelease"]:
-        raise ValueError("Rollback requires an available normal release")
+        raise PipelineError("Rollback requires an available normal release")
     items = api.assets(release)
     path = scratch/"manifest.json"
     api.release_asset(items[path.name], path)
     reviewed = asset(path)
     if reviewed["sha256"] != expected_manifest:
-        raise ValueError("Rollback manifest differs from the reviewed digest")
+        raise PipelineError("Rollback manifest differs from the reviewed digest")
     manifest = json.loads(path.read_bytes())
     validate_manifest(manifest)
     if check_build(manifest, "stable") != tag:
-        raise ValueError("Rollback manifest has a different release identity")
+        raise PipelineError("Rollback manifest has a different release identity")
     records = {**manifest["assets"], **manifest["metadata"], path.name: reviewed}
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         check_remote(api, items, records, Path(temp))
@@ -106,27 +107,37 @@ def existing_release(api, tag, expected_manifest, scratch):
 
 def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=None, reason="", work=None):
     if kind not in ("forward", "rollback", "preview", "candidate"):
-        raise ValueError("Unknown promotion operation")
+        raise PipelineError("Unknown promotion operation")
     if kind == "rollback" and (root or not tag or not reason.strip()):
-        raise ValueError("Rollback requires an exact published tag and a reason")
+        raise PipelineError("Rollback requires an exact published tag and a reason")
     if kind != "rollback" and root is None:
-        raise ValueError("A prepared release directory is required")
+        raise PipelineError("A prepared release directory is required")
     if "\n" in reason or "\r" in reason or len(reason) > 300:
-        raise ValueError("Use a single short rollback reason")
+        raise PipelineError("Use a single short rollback reason")
 
     current = None
     changes_channel = kind in ("forward", "rollback")
     if changes_channel:
         current_raw, revision = api.pointer()
         if revision != expected:
-            raise ValueError("The expected channel revision is stale")
+            raise PipelineError("The expected channel revision is stale")
         current = parse_pointer(current_raw, supported=False) if current_raw else None
         if kind == "rollback" and not current:
-            raise ValueError("Rollback requires an existing channel")
+            raise PipelineError("Rollback requires an existing channel")
         if kind == "forward" and current:
             candidate = json.loads((root/"manifest.json").read_bytes())
             if candidate["build_id"][:16] < current["build_id"][:16]:
-                raise ValueError("Use an explicit rollback to adopt an older build")
+                raise PipelineError("Use an explicit rollback to adopt an older build")
+        if kind == "forward" and os.getenv("GITHUB_EVENT_NAME") == "schedule":
+            candidate = json.loads((root/"manifest.json").read_bytes())
+            if (candidate.get("comparison_kind") != "adjacent_v2" or not current
+                    or candidate["contract_sha256"] != current["contract_sha256"]):
+                raise PipelineError("Scheduled publication requires an adjacent comparison with the accepted build. "
+                                    "Review the prepared artifact and use manual forward promotion.")
+            comparison = json.loads((root/"release_diff.json").read_bytes())
+            if comparison.get("previous_build_id") != current["build_id"]:
+                raise PipelineError("Scheduled comparison does not reference the current accepted build. "
+                                    "Prepare a new candidate against the current channel.")
 
     with tempfile.TemporaryDirectory(prefix="promote-", dir=work) as tmp:
         scratch = Path(tmp)
@@ -142,7 +153,7 @@ def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=
             return release_tag(m["build_id"],kind)
         if current and current["build_id"] == m["build_id"]:
             if manifest_sha != current["manifest_sha256"]:
-                raise ValueError("Current build identifier already binds different bytes")
+                raise PipelineError("Current build identifier already binds different bytes")
             return current["immutable_release_tag"]
         pointer = dict(channel="reference-v2", schema_version=m["schema_version"],
                        contract_sha256=m["contract_sha256"], build_id=m["build_id"],
@@ -176,14 +187,20 @@ def main():
     repo = os.getenv("GITHUB_REPOSITORY") or repository()
     if repo != repository():
         parser.error("Workflow repository does not match release configuration")
-    if args.root:
-        manifest = json.loads((args.root/"manifest.json").read_bytes())
-        for key, env in (("producing_run","EXPECTED_BUILD_RUN"),("commit","EXPECTED_BUILD_COMMIT")):
-            expected = os.getenv(env)
-            if expected and manifest[key]!=expected:
-                parser.error(f"Prepared manifest {key} differs from its workflow")
-    result=publish(GitHub(repo,os.environ["GH_TOKEN"]),expected=args.expected or None,
-                   expected_manifest=args.manifest_sha, kind=args.kind, root=args.root, tag=args.tag, reason=args.reason)
+    try:
+        if args.root:
+            manifest = json.loads((args.root/"manifest.json").read_bytes())
+            for key, env in (("producing_run","EXPECTED_BUILD_RUN"),("commit","EXPECTED_BUILD_COMMIT")):
+                expected = os.getenv(env)
+                if expected and manifest[key]!=expected:
+                    raise PipelineError(f"Prepared manifest {key} differs from its workflow")
+        result=publish(GitHub(repo,os.environ["GH_TOKEN"]),expected=args.expected or None,
+                       expected_manifest=args.manifest_sha, kind=args.kind, root=args.root, tag=args.tag, reason=args.reason)
+    except Exception as exc:
+        detail = " ".join(failure_detail(exc).split())
+        workflow_status(failure_detail=detail[:4000])
+        summary("Reference promotion failed", [detail])
+        raise SystemExit(f"Reference promotion failed: {detail}") from None
     print(result)
 
 

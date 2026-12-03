@@ -3,6 +3,8 @@ name: Promote healthcare reference v2
 on:
   workflow_call:
     outputs:
+      failure_detail:
+        value: ${{ jobs.promote.outputs.failure_detail }}
       degraded:
         value: ${{ jobs.promote.outputs.degraded }}
       reasons:
@@ -60,6 +62,7 @@ permissions: {}
 jobs:
   promote:
     outputs:
+      failure_detail: ${{ steps.publish.outputs.failure_detail }}
       degraded: ${{ steps.publish.outputs.degraded }}
       reasons: ${{ steps.publish.outputs.reasons }}
     concurrency:
@@ -132,13 +135,14 @@ jobs:
           RESULT: ${{ needs.promote.result }}
           DEGRADED: ${{ needs.promote.outputs.degraded }}
           REASONS: ${{ needs.promote.outputs.reasons }}
+          FAILURE_DETAIL: ${{ needs.promote.outputs.failure_detail }}
         with:
           script: |
             const title = 'Reference v2 refresh needs attention';
             const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state: 'open', per_page: 100});
             const existing = issues.find(issue => issue.title === title && !issue.pull_request);
             if (process.env.RESULT !== 'success' || process.env.DEGRADED === 'true') {
-              const body = `Promotion needs attention. ${process.env.REASONS || ''}\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              const body = `Promotion needs attention. ${process.env.FAILURE_DETAIL || ''}\n${process.env.REASONS || ''}\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
               if (existing) await github.rest.issues.createComment({...context.repo, issue_number: existing.number, body});
               else await github.rest.issues.create({...context.repo, title, body});
               if (process.env.DEGRADED === 'true') core.setFailed('Promoted with degraded coverage');
