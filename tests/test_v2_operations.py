@@ -551,3 +551,27 @@ def test_failure_report_retains_acquisition_details(tmp_path, monkeypatch):
     data = json.loads(report.read_text())
     assert data["action"] == "fail" and data["sources"][0]["failure_detail"].endswith("HTTP 503")
     assert data["failure_detail"] == "Required products unavailable: ods/ets"
+
+
+def test_daylight_artifact_failure_is_visible_with_usable_release_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cached = cache / "ord-artifact.json"
+    cached.write_text("verified release cache")
+    monkeypatch.setattr(bridge, "universe", lambda *args: ["W001"])
+    monkeypatch.setattr(bridge, "load", lambda *args, **kwargs: {"W001": bridge.blank()})
+    api = SimpleNamespace(bridge_cache=lambda *args: None)
+    path, warnings = refresh.bridge_input(api, tmp_path, tmp_path, cache, tmp_path, "main", date(2026, 12, 2))
+    assert path == cached and warnings == ["ORD daylight artifact unavailable: using verified release cache"]
+    api.bridge_cache = lambda *args: tmp_path / "verified-daylight.json"
+    assert refresh.bridge_input(api, tmp_path, tmp_path, cache, tmp_path, "main", date(2026, 12, 2))[1] == []
+
+    current = dict(sources=[], code_fingerprint="same", rule_versions={}, ord_bridge_enabled=True, acquisition_warnings=[])
+    ledger = {"requests": []}
+    preflight(current, ledger, None, date(2026, 12, 2), False)
+    previous = dict(current)
+    assert preflight(current, ledger, previous, date(2026, 12, 2), False)
+    assert not preflight(dict(current, acquisition_warnings=warnings), ledger, previous, date(2026, 12, 2), False)
+    assert not preflight(dict(current, ord_bridge_enabled=False), ledger, previous, date(2026, 12, 2), False)

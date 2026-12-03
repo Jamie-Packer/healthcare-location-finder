@@ -66,6 +66,24 @@ def migration_baseline(api, root):
     return root
 
 
+def bridge_input(api, raw, projected, cache, root, branch, today):
+    codes = bridge.universe(raw, projected / projection_path("ods/wlhbsite"), today)
+    try:
+        path = api.bridge_cache(codes, branch, root / "ord-artifact.json")
+    except READ_ERRORS:
+        path = None
+    if path is not None:
+        return path, []
+    cached = cache / "ord-artifact.json"
+    if cached.is_file():
+        try:
+            bridge.load(cached, codes, branch=branch)
+            return cached, ["ORD daylight artifact unavailable: using verified release cache"]
+        except READ_ERRORS:
+            pass
+    return None, ["ORD daylight artifact unavailable: optional relationships unknown"]
+
+
 def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=False, now=None, overrides=None):
     now = now or datetime.now(timezone.utc)
     out.parent.mkdir(parents=True,exist_ok=True)
@@ -86,24 +104,16 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
         raw, projected = root/"raw", root/"projected"
         acquisitions = acquire(session,raw,projected,previous,cache,now.date(), overrides=overrides, diagnostics=report)
         bridge_path = None
+        acquisition_warnings = []
         if bridge_enabled:
-            codes = bridge.universe(raw,projected/projection_path("ods/wlhbsite"),now.date())
-            try:
-                bridge_path = api.bridge_cache(codes,branch,root/"ord-artifact.json")
-            except READ_ERRORS:
-                print("Daylight lookup artifact could not be verified.",flush=True)
-            if bridge_path is None and (cache/"ord-artifact.json").is_file():
-                try:
-                    bridge.load(cache/"ord-artifact.json",codes,branch=branch)
-                    bridge_path = cache/"ord-artifact.json"
-                except READ_ERRORS:
-                    pass
+            bridge_path, acquisition_warnings = bridge_input(api, raw, projected, cache, root, branch, now.date())
         def baseline():
             return comparison(api,tag,previous,prior) if previous else (prior if tag else None)
         v1 = migration_baseline(api,root/"legacy") if tag is None else None
         identifier = build(raw,out,v1=v1,bridge=bridge_path,now=now,projected=projected,
                            acquisitions=acquisitions,accepted=previous,baseline=baseline,
-                           diagnostics=report,force=force,overrides=overrides,bridge_enabled=bridge_enabled)
+                           diagnostics=report,force=force,overrides=overrides,bridge_enabled=bridge_enabled,
+                           acquisition_warnings=acquisition_warnings)
         data=json.loads(report.read_text(encoding="utf-8"))
         reasons = data.get("degradation_reasons", [])
         summary("Reference refresh", ["Prepared candidate" if identifier else "Compatible outputs unchanged", *reasons])

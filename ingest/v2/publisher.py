@@ -65,7 +65,8 @@ def preflight(manifest, ledger, previous, today, force):
                      p.get("failure_reason")] for p in manifest["sources"])
     lookups = [[r["canonical_identifier"],r["lookup_outcome"],r["response_sha256"],
                r["freshness_state"],r["cache_used"],r["failure_reason"]] for r in ledger["requests"]]
-    value = checksum([fingerprint(), manifest["code_fingerprint"], manifest["rule_versions"], inputs, lookups])
+    value = checksum([fingerprint(), manifest["code_fingerprint"], manifest["rule_versions"], inputs, lookups,
+                      manifest.get("ord_bridge_enabled"), manifest.get("acquisition_warnings", [])])
     manifest["preflight_fingerprint"] = value
     transition = previous.get("next_known_transition_at") if previous else None
     # Refresh the accepted success clock after at most two quiet weeks.
@@ -82,7 +83,7 @@ def preflight(manifest, ledger, previous, today, force):
 
 def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_address=False,now=None,
           *, projected=None, acquisitions=None, accepted=None, baseline=None, diagnostics=None, force=False,
-          overrides=None, bridge_enabled=True):
+          overrides=None, bridge_enabled=True, acquisition_warnings=()):
     now=now or datetime.now(timezone.utc)
     run=os.getenv("GITHUB_RUN_ID") if not fixtures else None
     build=build_id(git("rev-parse","HEAD"),run,os.getenv("GITHUB_RUN_ATTEMPT"),now)
@@ -98,8 +99,9 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
             ledger=json.loads((work/"acquisition_status.json").read_text())
             m=metadata(work,build,now,enable_address,"fixture" if fixtures else "full",ledger,bool(acquisitions))
             m["ord_bridge_enabled"] = bridge_enabled
+            m["acquisition_warnings"] = list(acquisition_warnings)
             m["maintained_review"] = maintained_review(db, now.date())
-            m["degradation_reasons"] = degradation(m, ledger, bridge_enabled=bridge_enabled)
+            m["degradation_reasons"] = degradation(m, ledger, bridge_enabled=bridge_enabled) + list(acquisition_warnings)
             m["source_change_acceptance"] = overrides or {}
             skip = preflight(m,ledger,accepted,now.date(),force or bool(overrides))
             m["next_known_transition_at"]=next_transition(db,ledger,now.date())
