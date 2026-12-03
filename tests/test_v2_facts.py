@@ -48,3 +48,28 @@ def test_units_and_source_assertions(catalogue):
     assert query("""select distinct interpretation_kind from source_relationship join source_edition using(source_edition_id)
                     where source_product_id='phs/hospitals'""")==[("geography_of_source_record",)]
     assert not query("""select 1 from selected where code in ('EPA1','OLD1','1-103')""")
+
+
+@pytest.mark.parametrize("product", ["ods/ephp", "ods/eother"])
+def test_unqualified_offices_are_suppressed_in_projection_and_rejected_from_old_cache(tmp_path, product):
+    import csv
+    import json
+    from ingest.v2.products import project_file, read_projection, PROJECTION_VERSION
+    from ingest.v2.intake import valid_prior
+
+    source = tmp_path / (product + ".csv")
+    source.parent.mkdir(parents=True)
+    row = [""] * 27
+    row[0], row[1], row[4], row[7], row[9] = "OFFICE-X", "Example provider", "1 Private Office", "Example Town", "TN24 0LZ"
+    with source.open("w", newline="", encoding="utf-8") as handle:
+        csv.writer(handle).writerow(row)
+    path = tmp_path / "projection.jsonl"
+    project_file(tmp_path, product, path)
+    projected = next(read_projection(path, product))[1]
+    assert projected["code"] == "OFFICE-X" and projected["name"] == "Example provider"
+    assert not {"address_1","address_2","address_3","town","postcode"} & projected.keys()
+    assert PROJECTION_VERSION == "public-fields-4"
+    assert not valid_prior(path, product, {"projection_version":"public-fields-3", "last_success_at":"2026-12-02T00:00:00Z"}, date(2026,12,2))
+    path.write_text(json.dumps([1, sorted({**projected, "address_1":"1 Private Office"}.items())]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid cached projection"):
+        list(read_projection(path, product))

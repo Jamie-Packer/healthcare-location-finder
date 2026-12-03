@@ -184,7 +184,8 @@ def organisations(db,w,enable_address):
                           *(("component","component_member","source_record",r) for r in group),
                           *(("component","conflicting_claim","source_identifier",c)
                             for r in group for ids in legal[r].values() for c in ids)]
-            rule=LEGACY_NHS_RULE if reason=="legacy_validated_cross_reference" else CONFLICT_RULE
+            rule=(CONFLICT_RULE if veto else LEGACY_NHS_RULE if reason=="legacy_validated_cross_reference"
+                  else ORG_RULE if reason=="exact_name_address" else CONFLICT_RULE)
             decision(w,"organisation_identity_link",a,b,None,"withheld" if veto else "accepted",
                      "component_conflict" if veto else reason,rule,claims,members(group))
             if not veto:
@@ -210,7 +211,7 @@ def organisations(db,w,enable_address):
             return (ranks.index(ns) if ns in ranks else 8,org[r]["code"] or "",r)
         anchor=min(group,key=rank)
         kind=next((grain(org[r]) for r in sorted(group,key=rank) if grain(org[r])!="unknown"),"unknown")
-        named=[r for r in group if org[r]["nid"] and org[r]["state"]=="active"]
+        named=[r for r in group if org[r]["nid"]]
         def display_rank(r):
             source=org[r]
             preferred=source["ns"]=="ods" if kind in ("public_nhs","statutory_other") else source["ns"] in ranks[1:4]
@@ -221,7 +222,7 @@ def organisations(db,w,enable_address):
         w.add("organisation",organisation_id=oid,organisation_name=best["label"] if named else f"{best['ns']}: {best['code']}",
               name_basis="source_name" if named else "identifier_fallback",preferred_source_name_id=best["nid"] if named else None,
               anchor_record_id=anchor,organisation_kind=kind,identity_status="conformed" if len(group)>1 else
-              "unresolved_endpoint" if derived or not named else "source_specific",
+              "unresolved_endpoint" if derived or org[anchor]["oid"] is None else "source_specific",
               organisation_name_group_key=key("ong1","name-norm-1",best["norm"]) if named and best["norm"] else None,
               conformance_method_version=ORG_RULE,member_set_fingerprint=members(group),
               member_set_fingerprint_scheme="source-record-set-1")

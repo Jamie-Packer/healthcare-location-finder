@@ -87,10 +87,12 @@ def field_trails(db,w,before,build):
                 from usable group by 1 having count(distinct row(value_presence,value_text))=1
             ), links as (
                 select s.source_field_key,min(m.organisation_id) organisation_id,
+                       bool_and(endpoint.identity_basis='derived_endpoint') derived_endpoint,
                        list(distinct r.assertion_id order by r.assertion_id) assertions
                 from supported s join {prefix}source_relationship r using(source_field_key)
                 join usable u on u.source_field_key=r.source_field_key and u.source_observation_id=r.subject_observation_id
                 join {prefix}organisation_record m on m.source_record_id=r.target_record_id
+                join {prefix}source_record endpoint on endpoint.source_record_id=r.target_record_id
                 group by 1 having count(distinct m.organisation_id)=1
             )
             select * from supported left join links using(source_field_key)
@@ -103,6 +105,12 @@ def field_trails(db,w,before,build):
         if a["value"]==b["value"]:
             continue
         left,right=a["organisation_id"],b["organisation_id"]
+        # Organisation replacement trails describe unresolved name-dependent
+        # endpoints only. Native target transfers retain their own structural
+        # events and the separate assertion-field change.
+        if not (a["derived_endpoint"] or b["derived_endpoint"]) or any(
+                row["organisation_id"] and not row["derived_endpoint"] for row in (a,b)):
+            continue
         marker=key("ic2",before,build,"organisation",left,right,b["owner"],field)
         w.add("identity_changes",identity_change_id=marker,previous_build_id=before,build_id=build,
               entity_kind="organisation",previous_entity_id=left,entity_id=right,change_kind="field_value_changed",
@@ -179,16 +187,21 @@ def signatures(p):
     for table,fields in {
         "source_name":"source_field,name_kind,ordinal,name_text",
         "source_identifier":"source_field,identifier_system,identifier_value,identifier_role",
-        "source_attribute":"source_field,ordinal,value_text,value_presence",
+        "source_attribute":"a.source_field,a.ordinal,a.value_text,a.value_presence",
         "source_address":"source_field,address_role,ordinal,address_line_1,address_line_2,address_line_3,town,postcode,country_name,uprn,address_text",
     }.items():
         where = {
             "source_identifier": "where claim_basis='source_asserted'",
-            "source_attribute": """where attribute_key not in ('observation_date_issue','relationship_date_issue')
-                and source_field not in
-                    ('Date.Legal.Start','Date.Legal.End','Date.Operational.Start','Date.Operational.End')""",
+            "source_attribute": f"""where a.attribute_key not in ('observation_date_issue','relationship_date_issue')
+                and a.source_field not in
+                    ('Date.Legal.Start','Date.Legal.End','Date.Operational.Start','Date.Operational.End')
+                and not (a.attribute_key in ('operator','commissioner') and exists(
+                    select 1 from {p}source_attribute slot where slot.source_observation_id=a.source_observation_id
+                    and slot.source_field=a.source_field and slot.attribute_key='provider_field'
+                    and slot.value_text is not distinct from a.value_text
+                    and slot.value_presence=a.value_presence))""",
         }.get(table, "")
-        claims.append(f"""select source_observation_id,to_json(row('{table}',{fields})) as value from {p}{table} {where}""")
+        claims.append(f"""select source_observation_id,to_json(row('{table}',{fields})) as value from {p}{table} a {where}""")
     native=f"""with sets as (select source_observation_id,list(value order by value) facts
         from ({" union all ".join(claims)}) group by 1)
         select source_record_id,'native_fact_changed','source_record',to_json(row(native_class_code,native_class_label,native_status,
@@ -204,6 +217,13 @@ def signatures(p):
               from {p}source_observation""",
         f"""select source_record_id,'lookup_changed','geography',to_json(row(source_field,ordinal,postcode,postcode_lookup_outcome,
               postcode_lookup_source_edition_id,postcode_lookup_rule)) from {p}source_address join {p}source_observation using(source_observation_id)""",
+        f"""select l.source_record_id,'lookup_changed','geography',to_json(row(l.geography_basis,
+              l.entity_id,e.entity_type,e.code_system,e.code,e.display_name,l.derivation_rule,
+              r.assertion_comparison_key,a.source_field,a.ordinal))
+              from {p}entity_location l join {p}search_entity e using(entity_id)
+              left join {p}source_relationship r using(assertion_id)
+              left join {p}source_address a using(source_address_id)
+              where l.association_type='geography'""",
         f"""select assertion_comparison_key,'native_fact_changed','assertion',to_json(row(subject_record_id,target_record_id,
               r.source_field,native_relation_code,native_relation_label,native_status,target_role_code,target_role_instance_id,
               coalesce(a.value_text,to_json(row(legal_start_date,legal_end_date,operational_start_date,operational_end_date))::varchar)))

@@ -54,9 +54,22 @@ def test_evidence_metrics_can_read_independent_release(v2_release):
             path = (v2_release / (table + ".parquet")).as_posix()
             db.execute(f"create view {table} as select * from read_parquet('{path}')")
         metrics = evidence_metrics(db)
+        associations = db.execute("select count(*) from entity_location where association_type<>'self'").fetchone()[0]
     assert metrics["cqc/locations"]["observations"] > 0
     assert metrics["cqc/locations"]["provider_assertions"] > 0
     assert metrics["cqc/locations"]["site_crossrefs"] > 0
+    assert metrics["cqc/locations"]["associations/organisation_assertion/registered_provider_of_source_record"] > 0
+    assert metrics["cqc/locations"]["associations/postcode/geography_of_source_record"] > 0
+    assert sum(value for product in metrics.values() for name,value in product.items()
+               if name.startswith("associations/")) == associations
+
+
+def test_projected_association_loss_blocks_core_but_not_optional_ord():
+    old = {"cqc/locations": {"associations/organisation_assertion/registered_provider_of_source_record": 1000},
+           "ord/organisation/W001": {"associations/organisation_assertion/operator_of_source_record": 1000}}
+    with pytest.raises(PipelineError, match="cqc/locations associations/organisation_assertion"):
+        check_regression({}, old, {})
+    check_regression({"cqc/locations": old["cqc/locations"]}, old, {})
 
 
 def test_maintained_review_ages_at_declared_boundary():

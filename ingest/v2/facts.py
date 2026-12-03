@@ -152,6 +152,10 @@ class Facts:
             ("company_number","uk_companies_house","legal_registration"),
             ("charity_number",ns+"_charity_unspecified","other")] if text(row.get(k))]
         addr = {k:text(row.get(k)) for k in ADDRESSES}
+        if self.product in ("phs/hospitals", "phs/gp_practices") and not addr["town"]:
+            # AddressLine4 supplies the fourth component of this composite
+            # address. It is not a native Town field or a supplied Town blank.
+            addr["town"] = text(row.get("address_4"))
         role = "provider_contact" if kind == "organisation" else "service_base" if kind == "service_base" else "service_location"
         if self.product.startswith("ord/"):
             address_field = "GeoLoc.Location"
@@ -163,14 +167,16 @@ class Facts:
         for ordinal, secondary in enumerate((row.get("other_service_postcodes") or "").splitlines()):
             address_claims.append((field("other_service_postcodes"),"other_service_location",ordinal,
                                    None,None,None,None,secondary,None,None,None))
-        retained = ATTRIBUTES | DATE_FIELDS.keys() | {"operator","operator_legal_start","operator_legal_end","commissioner","health_board_code"}
+        retained = ATTRIBUTES | DATE_FIELDS.keys() | {"operator_legal_start","operator_legal_end","health_board_code"}
         attrs = [(field(k),k,0,"datetime" if k in DATE_FIELDS and text(row[k]) and len(row[k])>10 else
                   "date" if k in DATE_FIELDS or k in ("operator_legal_start","operator_legal_end","checked_on") else
                   "integer" if k=="max_approved_places" else "text",row[k])
                  for k in row if k in retained]
         blank_fields = {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"}
         attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if k in blank_fields and not text(row[k]))
-        attrs.extend((field(k),"provider_field",int(k in retained),"reference",value) for k,value in slots)
+        # Keep existing slot ordinals after removing the redundant raw copies.
+        attrs.extend((field(k),"provider_field",int(k in retained or k in ("operator","commissioner")),"reference",value)
+                     for k,value in slots)
         attrs.extend(retained_attributes)
         for ordinal, native_role in enumerate(row.get("native_roles",())):
             attrs.append(("Roles.Role","native_role",ordinal,"reference",canonical(native_role)))
@@ -297,8 +303,6 @@ class Facts:
         owner = {k:v for k,v in row.items() if k not in PROVIDER_FIELDS}
         provider_field = "provider_name" if prefix=="rqia" else PROVIDERS.get(prefix,(None,None))[0]
         slots = [(field,row[field]) for field in (provider_field, *(f for f,_,_ in ODS_RELATIONS)) if field in row]
-        if "address_4" in row and not owner.get("town"):
-            owner["town"] = row["address_4"]
         oid = self.observe(rid,ns,owner,id_field,kind,slots=slots)
         for field,code,meaning in ODS_RELATIONS:
             if text(row.get(field)):
@@ -325,6 +329,6 @@ class Facts:
         for k in ("address_1","address_2","address_3","town","postcode"):
             if "provider_"+k in provider:
                 provider[k]=provider.pop("provider_"+k)
-        target_obs=self.observe(target,pns,provider,field,"organisation","embedded_endpoint")
+        target_obs=self.observe(target,pns,provider,None if prefix=="rqia" else field,"organisation","embedded_endpoint")
         self.relationship(rid,oid,target,field,None,"registered_provider_of_source_record",target_obs,
                           single=True,ended="deactivated" in self.product)

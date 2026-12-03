@@ -8,7 +8,11 @@ from .storage import literal
 CHECKS = {
     "native identity": """select 1 from source_record where (identity_basis='native') <>
         (native_identifier is not null and canonical_identifier is not null and anchor_record_id is null and derived_identity_key is null)
-        or (identity_basis='derived_endpoint' and (anchor_record_id is null or derived_identity_key is null or native_identifier is not null))""",
+        or (identity_basis='derived_endpoint' and (anchor_record_id is null or derived_identity_key is null
+            or native_identifier is not null or canonical_identifier is not null))""",
+    "derived endpoint native identifier": """select 1 from source_identifier i
+        join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+        where r.identity_basis='derived_endpoint' and i.identifier_role='native_id'""",
     "occurrences": "select 1 from source_observation where occurrence_count<1 or (service_category is null)<>(service_category_rule is null)",
     "attribute presence": "select 1 from source_attribute where (value_presence='value')<>(value_text is not null)",
     "identifier origin": "select 1 from source_identifier where (claim_basis='validated_source_rule')<>(rule_version is not null)",

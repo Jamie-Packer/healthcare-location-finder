@@ -89,6 +89,8 @@ def test_optional_address_rule_only_matches_agreed_current_offices(stage_db):
     assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.reason_code='exact_name_address' and d.decision_outcome='accepted'""").fetchall() == [("9 New Street",)]
+    assert stage_db.execute("""select distinct rule_version from resolution_decision
+        where reason_code='exact_name_address' and decision_outcome='accepted'""").fetchall() == [("org-conformance-1",)]
     assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.decision_outcome='ambiguous' and e.evidence_role='conflicting_claim'""").fetchall() == [("3 Other Street",)]
@@ -577,7 +579,7 @@ def test_same_group_key_with_disjoint_members_reports_scope_change(stage_db):
 
     resolve(stage_db)
     for table in ("location_group", "location_record", "organisation", "organisation_record",
-                  "source_attribute", "source_observation", "source_edition", "source_relationship"):
+                  "source_attribute", "source_observation", "source_edition", "source_relationship", "source_record"):
         stage_db.execute(f"create table old_{table} as select * from {table}")
     gid, member = stage_db.execute("""select g.location_group_id, r.source_record_id
         from location_group g join location_record r using(location_group_id)
@@ -959,3 +961,153 @@ def test_adjacent_changes_report_presence_once_and_keep_separate_changed_domains
             where c.record_type='source_record' and r.canonical_identifier='1-108'""",
             [changes, str(v2_release / "source_record.parquet")]).fetchall() == [("absent", "absent", True)]
     assert {"native_fact_changed", "classification_changed"} <= reasons
+
+
+def test_derived_provider_names_never_become_native_identifiers(stage_db):
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    interfaces(stage_db, "test-build")
+    assert stage_db.execute("""select count(*) from source_record
+        where record_namespace='rqia_provider_endpoint' and identity_basis='derived_endpoint'
+        and native_identifier is null and canonical_identifier is null""").fetchone()[0] > 0
+    assert stage_db.execute("""select count(*) from source_identifier i
+        join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+        where r.identity_basis='derived_endpoint'""").fetchone()[0] == 0
+    assert stage_db.execute("select count(*) from entity_identifier where identifier_system='rqia_provider_endpoint'").fetchone()[0] == 0
+    assert stage_db.execute("""select count(*) from reference_term where identifier_system='rqia_provider_endpoint'
+        and term_kind='identifier'""").fetchone()[0] == 0
+    assert stage_db.execute("""select count(*) from source_name n join source_observation o using(source_observation_id)
+        join source_record r using(source_record_id) where r.identity_basis='derived_endpoint'""").fetchone()[0] > 0
+    validate(stage_db)
+    oid = stage_db.execute("""select source_observation_id from source_observation
+        join source_record using(source_record_id) where identity_basis='derived_endpoint' limit 1""").fetchone()[0]
+    Writer(stage_db).db.execute("""insert into source_identifier values
+        ('bad-derived-id',?,'Provider','rqia_provider_endpoint','A name','A NAME','native_id','source_asserted',null)""", [oid])
+    with pytest.raises(ValueError, match="derived endpoint native identifier"):
+        validate(stage_db)
+
+
+def test_supplied_inactive_names_remain_labels_without_reactivation(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "ods/etr"
+    facts.edition = edition(stage_db, facts.product)
+    for code, label, state in (("CLOSED-LABEL", "Closed supplied name", "CLOSED"),
+                                ("NAMED-LIVE", "Old supplied name", "CLOSED"),
+                                ("OBSERVED-UNNAMED", None, "CLOSED")):
+        facts.locator = code
+        rid = facts.record("ods", code)
+        facts.observe(rid, "ods", dict(code=code, name=label, status=state), "code", "organisation")
+    rid = facts.record("ods", "NAMED-LIVE")
+    facts.observe(rid, "ods", dict(code="NAMED-LIVE", name="Current supplied name", status="ACTIVE"), "code", "organisation")
+    facts.product = "cqc/deactivated_locations"
+    facts.edition = edition(stage_db, facts.product)
+    rid = facts.record("cqc_provider", "UNKNOWN-LABEL")
+    facts.observe(rid, "cqc_provider", dict(provider_id="UNKNOWN-LABEL", provider_name="Unknown-state supplied name"),
+                  "provider_id", "organisation", "embedded_endpoint")
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "reference-only-target"
+    facts.consume(dict(code="REF-SITE", name="Reference-only target site", operator="REF-ONLY"),
+                  "code", "ods", "site", "ods")
+    facts.w.flush()
+    resolve(stage_db)
+    labels = dict(stage_db.execute("""select r.native_identifier,row(o.organisation_name,o.name_basis,o.identity_status)
+        from organisation o join source_record r on r.source_record_id=o.anchor_record_id
+        where r.native_identifier in ('CLOSED-LABEL','NAMED-LIVE','OBSERVED-UNNAMED','UNKNOWN-LABEL')""").fetchall())
+    assert labels["CLOSED-LABEL"] == ("Closed supplied name", "source_name", "source_specific")
+    assert labels["UNKNOWN-LABEL"] == ("Unknown-state supplied name", "source_name", "source_specific")
+    assert labels["NAMED-LIVE"][0] == "Current supplied name"
+    assert labels["OBSERVED-UNNAMED"][1:] == ("identifier_fallback", "source_specific")
+    assert stage_db.execute("""select count(*) from source_observation join source_record using(source_record_id)
+        where native_identifier in ('CLOSED-LABEL','UNKNOWN-LABEL') and record_state='active'""").fetchone()[0] == 0
+    assert stage_db.execute("""select count(*) from organisation o join source_record r on r.source_record_id=o.anchor_record_id
+        where not exists(select 1 from source_observation p where p.source_record_id=r.source_record_id)
+        and o.identity_status='unresolved_endpoint' and o.name_basis='identifier_fallback'""").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("basis", ["postcode_lookup", "source_area"])
+def test_derived_geography_labels_are_lookup_changes(stage_db, basis):
+    from ingest.v2.changes import signatures
+
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    before = {(rid,reason,kind): value for rid,reason,kind,value in stage_db.execute(signatures("")).fetchall()}
+    entity, label = stage_db.execute("""select e.entity_id,e.display_name from entity_location l
+        join search_entity e using(entity_id) where l.geography_basis=? limit 1""", [basis]).fetchone()
+    stage_db.execute("update search_entity set display_name=? where entity_id=?", [label + " revised", entity])
+    after = {(rid,reason,kind): value for rid,reason,kind,value in stage_db.execute(signatures("")).fetchall()}
+    changes = {reason for key,value in after.items() if before.get(key)!=value for _,reason,_ in [key]}
+    assert changes == {"lookup_changed"}
+
+
+def test_native_transfer_keeps_added_absent_and_assertion_field_events(tmp_path):
+    import csv
+
+    raw = tmp_path / "raw"
+    shutil.copytree(ROOT / "dbt/fixtures", raw)
+    def append(product, code, name, operator=None):
+        values = [""] * 27
+        for index, value in {0:code, 1:name, 9:"TN24 0LZ", 10:"20200101", 12:"ACTIVE", 14:operator or ""}.items():
+            values[index] = value
+        with (raw / product).open("a", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerow(values)
+    append("ods/ephp.csv", "NATIVE-A", "Original native provider")
+    append("ods/ets.csv", "TRANSFER-SITE", "Transfer site", "NATIVE-A")
+    old = tmp_path / "before"
+    build(raw, old, fixtures=True, now=datetime(2026,12,2,tzinfo=timezone.utc))
+    for product in ("ods/ephp.csv", "ods/ets.csv"):
+        path = raw / product
+        path.write_text(path.read_text(encoding="utf-8").replace("NATIVE-A", "NATIVE-B"), encoding="utf-8")
+    new = tmp_path / "after"
+    build(raw, new, fixtures=True, previous=old, now=datetime(2026,12,3,tzinfo=timezone.utc))
+    with duckdb.connect() as db:
+        events = db.execute("select change_kind,change_reason from read_parquet(?) where entity_kind='organisation'",
+                            [str(new / "identity_changes.parquet")]).fetchall()
+        assert ("added", "introduced") in events and ("absent", "absent") in events
+        assert ("field_value_changed", "provider_text_changed") not in events
+        assert db.execute("""select count(*) from read_parquet(?) where record_type='assertion_field'
+            and change_reason='provider_text_changed'""", [str(new / "entity_changes.parquet")]).fetchone()[0] == 1
+
+
+def test_duplicate_operator_cleanup_preserves_semantic_history_and_raw_dates(stage_db):
+    from ingest.v2.changes import signatures
+
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "raw-dates"
+    facts.consume(dict(code="DATES-SITE", name="Date evidence site", postcode="TN24 0LZ",
+                       legal_start="20200101", legal_end="", updated="2026-01-01T09:30:00",
+                       operator="DATES-PROVIDER"), "code", "ods", "site", "ods")
+    facts.w.flush()
+    attrs = stage_db.execute("""select attribute_key,value_text,value_presence from source_attribute a
+        join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+        where r.canonical_identifier='DATES-SITE'""").fetchall()
+    assert ("legal_start", "20200101", "value") in attrs
+    assert ("updated", "2026-01-01T09:30:00", "value") in attrs
+    assert ("legal_end", None, "supplied_blank") in attrs
+    assert ("provider_field", "DATES-PROVIDER", "value") in attrs
+    assert not any(kind in ("operator", "commissioner") for kind,_,_ in attrs)
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    before = stage_db.execute(signatures("")).fetchall()
+    stage_db.execute("""insert into source_attribute select 'legacy-operator-copy',source_observation_id,
+        source_field,'operator',0,'text',value_text,value_presence from source_attribute
+        where attribute_key='provider_field' and value_text='DATES-PROVIDER'""")
+    assert sorted(stage_db.execute(signatures("")).fetchall()) == sorted(before)
+
+
+def test_phs_fourth_address_line_keeps_native_provenance(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "phs/hospitals"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "phs-fourth-line"
+    facts.consume(dict(hospital_code="H-PROVENANCE", name="Provenance hospital", address_1="1 Example Road",
+                       address_4="Example Town", postcode="EH1 2NG"), "hospital_code", "phs_hospital", "site", "phs")
+    facts.w.flush()
+    assert stage_db.execute("""select a.source_field,a.town from source_address a
+        join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+        where r.canonical_identifier='H-PROVENANCE'""").fetchall() == [("AddressLine1", "Example Town")]
+    assert stage_db.execute("""select count(*) from source_attribute a join source_observation o using(source_observation_id)
+        join source_edition e using(source_edition_id) where e.source_product_id like 'phs/%'
+        and a.attribute_key='town_blank'""").fetchone()[0] == 0

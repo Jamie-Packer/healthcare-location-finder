@@ -37,9 +37,13 @@ def evidence_metrics(db, prefix=""):
             join {prefix}source_edition e using(source_edition_id) group by 1,2,3""").fetchall():
         result.setdefault(product, {})[f"identifiers/{system}/{role}"] = count
     for product, kind, count in db.execute(f"""select e.source_product_id,l.association_type || '/' || l.relation_kind,count(*)
-            from {prefix}entity_location l join {prefix}source_observation o
-            on o.source_observation_id=l.evidence_observation_id
-            join {prefix}source_edition e using(source_edition_id) group by 1,2""").fetchall():
+            from {prefix}entity_location l
+            left join {prefix}source_relationship r using(assertion_id)
+            left join {prefix}source_address a using(source_address_id)
+            join {prefix}source_observation o on o.source_observation_id=coalesce(
+                l.evidence_observation_id,r.subject_observation_id,a.source_observation_id)
+            join {prefix}source_edition e on e.source_edition_id=o.source_edition_id
+            where l.association_type<>'self' group by 1,2""").fetchall():
         result.setdefault(product, {})["associations/" + kind] = count
     return result
 
@@ -47,7 +51,9 @@ def evidence_metrics(db, prefix=""):
 def check_regression(current, previous, overrides, omitted=()):
     violations = []
     for product in sorted(current.keys() | previous.keys()):
-        if product in overrides or product in omitted:
+        # Optional ORD coverage remains measured and reported, independently
+        # of the required-core evidence-loss gate.
+        if product.startswith("ord/") or product in overrides or product in omitted:
             continue
         before, after = previous.get(product, {}), current.get(product, {})
         for metric in sorted(before.keys() | after.keys()):

@@ -37,7 +37,7 @@ LOOKUP_FIELDS = {
     **{"ons/names/" + code: "code,name,ods_code" if code in ("ICB", "SICBL") else "code,name"
        for code in ("CTRY", "CTY", "RGN", "LAD", "ICB", "SICBL")},
 }
-PROJECTION_VERSION = "public-fields-3"
+PROJECTION_VERSION = "public-fields-4"
 LOOKUP_VERSION = "lookup-2"
 PROVIDER_FIELDS = {"provider_name","provider_type","provider_urn","provider_id","company_number",
                    "charity_number","provider_registered_on","provider_address_1","provider_address_2","provider_address_3",
@@ -65,8 +65,9 @@ EVIDENCE_FIELDS = {
 
 def ods_fields(product):
     fields = ODS_FIELDS | ODS_EXTRA.get(product.split("/")[1], {})
-    if product == "ods/ephp":
-        # Independent provider addresses can include residential contact locations.
+    if product in ("ods/ephp", "ods/eother"):
+        # Independent and unqualified other-provider offices have no approved
+        # premises/conformance use. Suppress them in publication and cache.
         return {k:v for k,v in fields.items() if k not in ("address_1","address_2","address_3","town","postcode")}
     return fields
 
@@ -125,8 +126,11 @@ NATIVE_FIELDS = {
     "ciw/services": {out:native for native,out in CIW_COLUMNS.items()} | CIW_EXTENT_FIELDS,
     "care_inspectorate/services": {out:native for native,out in INSPECTORATE_COLUMNS.items()},
     "rqia/services": {out:native for native,out in (RQIA_FIELDS | RQIA_OPTIONAL_FIELDS).items()},
-    "phs/hospitals": dict(hospital_code="HospitalCode",name="HospitalName",health_board_code="HealthBoard"),
-    "phs/gp_practices": dict(practice_code="PracticeCode",name="GPPracticeName",health_board_code="HB",practice_type="PracticeType"),
+    "phs/hospitals": dict(hospital_code="HospitalCode",name="HospitalName",health_board_code="HealthBoard",
+                          council_code="CouncilArea",postcode="Postcode",
+                          **{f"address_{i}":f"AddressLine{i}" for i in range(1,5)}),
+    "phs/gp_practices": dict(practice_code="PracticeCode",name="GPPracticeName",health_board_code="HB",practice_type="PracticeType",
+                             postcode="Postcode",**{f"address_{i}":f"AddressLine{i}" for i in range(1,5)}),
 }
 
 
