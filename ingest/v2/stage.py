@@ -7,7 +7,7 @@ import duckdb
 from ingest.download import sha256_file
 from . import schema
 from .identity import calendar, key, normalise
-from .products import LOOKUPS, LOOKUP_VERSION, PRODUCTS, projection_path
+from .products import LOOKUPS, LOOKUP_FIELDS, LOOKUP_VERSION, PRODUCTS, projection_path
 from .facts import Facts
 from .storage import Writer, literal
 
@@ -33,9 +33,7 @@ def geography(db, root, cache, facts, projected, acquisitions):
         table = name.split("/")[-1]
         source = (f"read_parquet({literal(path)})" if path.suffix == ".parquet" else
                   f"read_csv({literal(path)},all_varchar=true,header=true)")
-        allowed = {"postcodes": "postcode_compact,country_code,region_code,county_code,local_authority_code,icb_code,sicbl_code,terminated",
-                   "council_board":"council_code,council_name,health_board_code,health_board_name"}
-        fields = allowed.get(table, "code,name,ods_code" if table in ("ICB","SICBL") else "code,name")
+        fields = LOOKUP_FIELDS[name]
         db.execute(f"create table geo_{table} as select {fields} from {source}")
         dest = cache / (name+".parquet")
         dest.parent.mkdir(parents=True,exist_ok=True)

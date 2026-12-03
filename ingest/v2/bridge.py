@@ -13,6 +13,7 @@ import time
 from zoneinfo import ZoneInfo
 
 import requests
+from .errors import PipelineError
 from .identity import canonical, checksum, key, calendar
 from .products import read_product, read_projection
 from .facts import observation_state
@@ -53,7 +54,7 @@ def universe(root, projection=None, evaluation=None):
 def project(payload, code):
     org = payload["Organisation"]
     if str(org["OrgId"]["extension"]).upper()!=code or org["OrgId"].get("root",ODS_ROOT)!=ODS_ROOT:
-        raise ValueError("Unexpected record identity")
+        raise PipelineError("Unexpected record identity")
     def intervals(items):
         return sorted([[str(i["Type"]),i.get("Start"),i.get("End")] for i in items],key=canonical)
     rels=[]
@@ -61,7 +62,7 @@ def project(payload, code):
         target=rel["Target"]
         orgid=str(target["OrgId"]["extension"]).upper()
         if not CODES.fullmatch(orgid) or target["OrgId"].get("root",ODS_ROOT)!=ODS_ROOT:
-            raise ValueError("Invalid target")
+            raise PipelineError("Invalid target")
         role=target.get("PrimaryRoleId",{})
         rels.append(dict(code=rel["id"],instance=str(rel["uniqueRelId"]) if "uniqueRelId" in rel else None,
                          status=rel.get("Status"),target=orgid,target_role=role.get("id"),
@@ -90,26 +91,28 @@ def load(path, codes, run=None, branch=None, commit=None):
     if (meta["version"]!=VERSION or meta["age_days"] != AGE_DAYS or
             meta["entries_sha256"]!=checksum(entries) or (run and str(meta["run"])!=str(run)) or
             (branch and meta["branch"]!=branch) or (commit and meta["commit"]!=commit)):
-        raise ValueError("Incompatible lookup artifact")
+        raise PipelineError("Incompatible lookup artifact")
     eligible = meta.get("eligible_codes")
     if eligible is not None and (
         eligible != sorted(set(eligible)) or meta["universe"] != checksum(eligible) or
         any(not CODES.fullmatch(code) for code in eligible) or not set(eligible) <= entries.keys()
     ):
-        raise ValueError("Invalid eligible lookup universe")
+        raise PipelineError("Invalid eligible lookup universe")
     for code,r in entries.items():
         successful = r["last_success_at"]
         if (r.keys()!=blank().keys() or not CODES.fullmatch(code) or r["lookup_outcome"] not in OUTCOMES
                 or r["response_sha256"]!=(checksum(r["facts"]) if successful else None)):
-            raise ValueError("Invalid lookup entry")
+            raise PipelineError("Invalid lookup entry")
         if r["facts"] is not None:
             if not successful or r["facts"]["code"]!=code:
-                raise ValueError("Invalid lookup owner")
+                raise PipelineError("Invalid lookup owner")
             check_projection(r["facts"])
         attempt = instant(r["last_attempt_at"]) if r["last_attempt_at"] else None
         success = instant(successful) if successful else None
         outcome = r["lookup_outcome"]
-        # Older artifacts reset skipped outcomes but still kept their clocks.
+        # Pinned pre-cutover verification artifacts omit eligible_codes and
+        # reset skipped outcomes but still keep their clocks. Normalise only
+        # this known shape, then enforce the same outcome/time invariants.
         if eligible is None and outcome == "not_attempted" and attempt is not None:
             if attempt == success:
                 outcome = "success_nonempty" if r["facts"] is not None else "success_empty"
@@ -122,9 +125,9 @@ def load(path, codes, run=None, branch=None, commit=None):
                 (outcome == "failed") != bool(r["failure_reason"]) or
                 (outcome.startswith("success") and (success is None or attempt != success or
                  (outcome == "success_nonempty") != (r["facts"] is not None)))):
-            raise ValueError("Invalid lookup outcome or timestamps")
+            raise PipelineError("Invalid lookup outcome or timestamps")
     if eligible is not None and set(entries) != set(scoped_entries(eligible, entries)):
-        raise ValueError("Unexpected lookup entry")
+        raise PipelineError("Unexpected lookup entry")
     instant(meta["checked_at"])
     return scoped_entries(codes, entries)
 
@@ -143,16 +146,16 @@ def check_projection(facts):
             or not set(facts["premises"])<=set(PREMISE_FIELDS)
             or (facts["premises"] and facts["record_class"]!="RC2")
             or any(not nullable_text(v) for v in facts["premises"].values())):
-        raise ValueError("Unrecognised source fields in lookup projection")
+        raise PipelineError("Unrecognised source fields in lookup projection")
     for role in facts["roles"]:
         if len(role)!=5 or not all(nullable_text(role[i]) for i in (0,1,3)) or (
             role[2] is not None and type(role[2]) is not bool) or not intervals(role[4]):
-            raise ValueError("Unrecognised role in lookup projection")
+            raise PipelineError("Unrecognised role in lookup projection")
     for rel in facts["relationships"]:
         scalar = set("code instance status target target_role role_instance".split())
         if (rel.keys()!=scalar|{"dates"} or not all(nullable_text(rel[k]) for k in scalar)
                 or not CODES.fullmatch(rel["target"]) or not intervals(rel["dates"])):
-            raise ValueError("Unrecognised relationship in lookup projection")
+            raise PipelineError("Unrecognised relationship in lookup projection")
 
 
 def blank():
@@ -163,7 +166,7 @@ def blank():
 def instant(value):
     stamp = datetime.fromisoformat(value)
     if stamp.utcoffset()!=timezone.utc.utcoffset(None):
-        raise ValueError("Expected a UTC acquisition timestamp")
+        raise PipelineError("Expected a UTC acquisition timestamp")
     return stamp
 
 
@@ -228,9 +231,9 @@ def fetcher():
                 if response.status_code==204:
                     return None,None
                 return project(response.json(),code),None
-            except (requests.RequestException,KeyError,TypeError,ValueError) as exc:
+            except Exception as exc:
                 transient=isinstance(exc,(requests.Timeout,requests.ConnectionError)) or (
-                    isinstance(exc,requests.HTTPError) and (exc.response.status_code==429 or exc.response.status_code>=500))
+                    isinstance(exc,requests.HTTPError) and exc.response is not None and (exc.response.status_code==429 or exc.response.status_code>=500))
                 if not transient or attempt==2:
                     return None,type(exc).__name__
                 if time.monotonic()+2**attempt>=deadline:
@@ -245,7 +248,7 @@ def ledger(codes, entries, evaluation):
         r=entries.get(code,blank())
         age=(evaluation-date.fromisoformat(r["last_success_at"][:10])).days if r["last_success_at"] else None
         if age is not None and age<0:
-            raise ValueError("Lookup success is later than the evaluation day")
+            raise PipelineError("Lookup success is later than the evaluation day")
         fresh=("unknown" if age is None else "stale" if age>AGE_DAYS else
                "fresh" if age==0 and r["lookup_outcome"].startswith("success") else "cached_usable")
         facts=r["facts"]
@@ -362,7 +365,7 @@ def include(facts, requests_, entries):
 def require_window(now):
     local = now.astimezone(ZoneInfo("Europe/London"))
     if local.weekday()>4 or not 8<=local.hour<18:
-        raise ValueError("Run the lookup within the weekday 08:00–18:00 UK service window")
+        raise PipelineError("Run the lookup within the weekday 08:00–18:00 UK service window")
 
 
 def outcome_totals(entries):

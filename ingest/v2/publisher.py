@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from ingest.channel import build_id
 from ingest.download import sha256_file
+from .errors import PipelineError
 from .changes import compare
 from .identity import calendar, checksum
 from .package import export, verify
@@ -18,6 +19,9 @@ from .resolution import resolve
 from .schema import RECIPES, fingerprint
 from .serving import interfaces
 from .stage import connect, stage
+from .operations import degradation, maintained_review
+from .quality import evidence_metrics, check_regression
+from .relational import validate_relations
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -64,19 +68,28 @@ def preflight(manifest, ledger, previous, today, force):
     value = checksum([fingerprint(), manifest["code_fingerprint"], manifest["rule_versions"], inputs, lookups])
     manifest["preflight_fingerprint"] = value
     transition = previous.get("next_known_transition_at") if previous else None
-    return bool(previous and not force and previous.get("preflight_fingerprint") == value
+    # Refresh the accepted success clock after at most two quiet weeks.
+    prior_sources = {r["product"]: r for r in previous.get("sources", [])} if previous else {}
+    renewal_due = any(
+        row["state"] == "included" and row.get("last_success_at") and
+        (not prior_sources.get(row["product"], {}).get("last_success_at") or
+         (today - date.fromisoformat(prior_sources[row["product"]]["last_success_at"][:10])).days >= 14)
+        for row in manifest["sources"]
+    )
+    return bool(previous and not force and not renewal_due and previous.get("preflight_fingerprint") == value
                 and (not transition or today.isoformat() < transition))
 
 
 def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_address=False,now=None,
-          *, projected=None, acquisitions=None, accepted=None, baseline=None, diagnostics=None, force=False):
+          *, projected=None, acquisitions=None, accepted=None, baseline=None, diagnostics=None, force=False,
+          overrides=None, bridge_enabled=True):
     now=now or datetime.now(timezone.utc)
     run=os.getenv("GITHUB_RUN_ID") if not fixtures else None
     build=build_id(git("rev-parse","HEAD"),run,os.getenv("GITHUB_RUN_ATTEMPT"),now)
     out=out.resolve()
     out.parent.mkdir(parents=True,exist_ok=True)
     if out.exists():
-        raise ValueError("Candidate output already exists. Choose a new directory.")
+        raise PipelineError("Candidate output already exists. Choose a new directory.")
     with TemporaryDirectory(prefix="prepare-",dir=out.parent) as tmp:
         work=Path(tmp)
         db=connect(work/"stage.duckdb")
@@ -84,8 +97,17 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
             stage(db,raw,work,now.date(),bridge,projected=projected,acquisitions=acquisitions)
             ledger=json.loads((work/"acquisition_status.json").read_text())
             m=metadata(work,build,now,enable_address,"fixture" if fixtures else "full",ledger,bool(acquisitions))
-            skip = preflight(m,ledger,accepted,now.date(),force)
+            m["ord_bridge_enabled"] = bridge_enabled
+            m["maintained_review"] = maintained_review(db, now.date())
+            m["degradation_reasons"] = degradation(m, ledger, bridge_enabled=bridge_enabled)
+            m["source_change_acceptance"] = overrides or {}
+            skip = preflight(m,ledger,accepted,now.date(),force or bool(overrides))
             m["next_known_transition_at"]=next_transition(db,ledger,now.date())
+            review_date = m["maintained_review"]["oldest_checked_on"]
+            if review_date:
+                due = (date.fromisoformat(review_date) + timedelta(days=366)).isoformat()
+                if due > now.date().isoformat():
+                    m["next_known_transition_at"] = min(filter(None, (due, m["next_known_transition_at"])))
             if diagnostics:
                 from .package import write_json
                 write_json(diagnostics, {**m, "action":"skip" if skip else "build", "acquisition":ledger})
@@ -94,7 +116,15 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
             resolve(db,enable_address)
             project(db,now.date(),ledger, m["sources"])
             interfaces(db,build)
-            diff=compare(db,build,baseline() if baseline else previous,v1)
+            comparison_root = baseline() if baseline else previous
+            diff=compare(db,build,comparison_root,v1)
+            validate_relations(db)
+            m["evidence_metrics"] = evidence_metrics(db)
+            if diff["comparison_kind"] == "adjacent_v2":
+                check_regression(m["evidence_metrics"], evidence_metrics(db, "old_"), overrides or {},
+                                 {r["product"] for r in m["sources"] if r["state"] == "omitted"})
+            if diff["comparison_kind"] == "incompatible_baseline" and (comparison_root/"manifest.json").is_file():
+                m["previous_contract_sha256"] = json.loads((comparison_root/"manifest.json").read_text())["contract_sha256"]
             m["derived_state_fingerprint"]=db.execute("""select sha256(string_agg(to_json(row(entity_location_id,
                 association_state,eligibility_basis,freshness_state,current_eligible))::varchar,chr(10)
                 order by entity_location_id)) from entity_location""").fetchall()[0][0] or checksum([])

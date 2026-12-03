@@ -7,6 +7,7 @@ import json
 import zipfile
 
 from ingest.download import sha256_file
+from .errors import PipelineError
 from .identity import canonical, identifier, key, normalise
 from .eligibility import SLOTS
 from .schema import TABLES, fingerprint
@@ -19,7 +20,7 @@ def migration(db,directory):
     archive=directory/"location-reference-bundle.zip"
     digest=sha256_file(archive)
     if (directory/(archive.name+".sha256")).read_text().split()[0].lower()!=digest:
-        raise ValueError("Migration bundle checksum mismatch")
+        raise PipelineError("Migration bundle checksum mismatch")
     current={(r["ns"],r["code"]):(r["gid"],r["rid"],r["anchor"]) for r in rows(db,"""select record_namespace ns,
              canonical_identifier code,location_group_id gid,source_record_id rid,unit_anchor_record_id anchor
              from location_record join source_record using(source_record_id)""")}
@@ -31,7 +32,7 @@ def migration(db,directory):
     with zipfile.ZipFile(archive) as z:
         m=json.loads(z.read("manifest.json"))
         if m["schema_version"]!="1.0.0":
-            raise ValueError("Expected schema one migration baseline")
+            raise PipelineError("Expected schema one migration baseline")
         mapped=[]
         with z.open("location.csv") as handle:
             for row in csv.DictReader(io.TextIOWrapper(handle,encoding="utf-8-sig")):
@@ -272,7 +273,7 @@ def compare(db,build,previous=None,v1=None):
     for table in (*TABLES,"reference_term"):
         path=previous/(table+".parquet")
         if sha256_file(path)!=m["assets"][path.name]["sha256"]:
-            raise ValueError("Comparison baseline checksum mismatch")
+            raise PipelineError("Comparison baseline checksum mismatch")
         if table in TABLES:
             db.execute(f"create view old_{table} as select * from read_parquet({literal(path)})")
     old=m["build_id"]

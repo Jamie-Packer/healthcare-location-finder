@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from ingest.v2.errors import SourceSchemaError
+
 TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
 TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
@@ -142,5 +144,5 @@ def convert_locations(source: Path, dest: Path, columns: dict[str, str]) -> int:
                 elif event == "end" and elem.tag == TABLE + "table":
                     elem.clear()
     if written == 0:
-        raise RuntimeError(f"No location rows found in {source}")
+        raise SourceSchemaError("CQC spreadsheet contains no location rows")
     return written

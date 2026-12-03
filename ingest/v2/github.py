@@ -9,6 +9,7 @@ import zipfile
 import requests
 
 from ingest.channel import BRANCH
+from .errors import PipelineError
 from .release_io import download
 
 API = "https://api.github.com"
@@ -17,14 +18,14 @@ BRIDGE_WORKFLOW = "ods_bridge_cache.yml"
 BRIDGE_ARTIFACT = "reference-v2-ord-cache"
 
 
-class BridgeCacheUnavailable(ValueError):
+class BridgeCacheUnavailable(PipelineError):
     """The cache writer cannot establish a safe carry-forward baseline."""
 
 
 class GitHub:
     def __init__(self, repo, token):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-            raise ValueError("Invalid repository")
+            raise PipelineError("Invalid repository")
         self.repo = repo
         self.session = requests.Session()
         self.session.headers.update({"Authorization": f"Bearer {token}" if token else None,
@@ -75,7 +76,7 @@ class GitHub:
     def assets(self, release):
         items = self.request("GET", f"/releases/{release['id']}/assets", params={"per_page": 100})
         if len(items) == 100 or len({item["name"] for item in items}) != len(items):
-            raise ValueError("Unexpected release inventory")
+            raise PipelineError("Unexpected release inventory")
         return {item["name"]: item for item in items}
 
     def upload(self, release, path):
@@ -145,12 +146,12 @@ class GitHub:
         try:
             archive_sha = item.get("digest") or ""
             if not re.fullmatch(r"sha256:[a-f0-9]{64}", archive_sha):
-                raise ValueError("Missing cache artifact digest")
+                raise PipelineError("Missing cache artifact digest")
             download(self.session, f"{API}/repos/{self.repo}/actions/artifacts/{int(item['id'])}/zip",
                      archive, expected={"bytes": item["size_in_bytes"], "sha256": archive_sha[7:]})
             with zipfile.ZipFile(archive) as z:
                 if z.namelist() != ["ord-artifact.json"] or z.getinfo("ord-artifact.json").file_size > 64_000_000:
-                    raise ValueError("Invalid bridge artifact inventory")
+                    raise PipelineError("Invalid bridge artifact inventory")
                 with z.open("ord-artifact.json") as data, output.open("wb") as dest:
                     import shutil
                     shutil.copyfileobj(data, dest)

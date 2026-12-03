@@ -1,5 +1,6 @@
 """Cross-table invariants for imported and freshly built catalogues."""
 
+from .errors import PipelineError
 from .schema import TABLES, columns, enum_values, references, primary
 from .storage import literal
 
@@ -125,7 +126,7 @@ CHECKS = {
 
 def reject(db,label,sql):
     if db.execute(f"select 1 from ({sql}) invalid limit 1").fetchall():
-        raise ValueError(f"Invalid catalogue: {label}")
+        raise PipelineError(f"Invalid catalogue: {label}")
 
 
 def validate(db):
@@ -179,7 +180,7 @@ def validate(db):
     evidence=("source_record","source_observation","source_name","source_identifier","source_address","source_attribute","source_relationship")
     for table, in db.execute("select distinct evidence_table from resolution_evidence").fetchall():
         if table not in evidence:
-            raise ValueError("Invalid resolution evidence table")
+            raise PipelineError("Invalid resolution evidence table")
         if table=="source_relationship":
             owner, join = "t.subject_record_id", ""
         elif table in ("source_record","source_observation"):

@@ -14,3 +14,14 @@ def selection_stages(db):
     for model in DAG:
         sql = TEMPLATES.get_template(model + ".sql").render(source=lambda _, table: table, ref=lambda name: name)
         db.execute(f"create table {model} as {sql}")
+
+
+def validate_relations(db):
+    """Execute the dbt singular tests over the same resolved candidate tables."""
+    from .errors import PipelineError
+
+    templates = Environment(loader=FileSystemLoader(MODELS.parent / "tests"), undefined=StrictUndefined)
+    for path in sorted((MODELS.parent / "tests").glob("*.sql")):
+        sql = templates.get_template(path.name).render(source=lambda _, table: table, ref=lambda name: name)
+        if db.execute(f"select 1 from ({sql}) failures limit 1").fetchone():
+            raise PipelineError(f"Relational test failed: {path.stem}")

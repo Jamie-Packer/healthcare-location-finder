@@ -5,6 +5,7 @@ from pathlib import Path
 import zipfile
 
 import pytest
+from openpyxl.utils.exceptions import InvalidFileException
 
 from ingest.channel import digest, release_tag
 from ingest.v2 import bridge, promote, refresh
@@ -339,3 +340,214 @@ def test_reviewed_forward_accepts_a_prepared_build_after_promote_fails():
         check(Api("failure"), "12", "reference-v2-r12-a1", "main")
     with pytest.raises(ValueError, match="successful publisher workflow"):
         check(Api("success"), "12", "reference-v2-r12-a2", "main")
+
+
+@pytest.mark.parametrize("exception", [KeyError("shape"), IndexError("markup"), TypeError("shape"),
+                                       pytest.param(InvalidFileException("format"), id="invalid-workbook")])
+def test_unexpected_product_error_restores_cache_and_attempts_later_products(tmp_path, monkeypatch, exception):
+    first = intake.SPECS[0]
+    product = intake.products_for(first)[0]
+    prior = {"sources": [{"product": product, "state": "included", "last_success_at": "2026-12-01T00:00:00Z"}]}
+    last = tmp_path / "last"
+    cached = last / intake.projection_path(product)
+    cached.parent.mkdir(parents=True)
+    cached.write_text("verified projection")
+    attempted = []
+
+    def land(session, spec, *args, **kwargs):
+        attempted.append(spec.key)
+        if spec == first:
+            raise exception
+        return {p: {"state": "included"} for p in intake.products_for(spec)}
+
+    monkeypatch.setattr(intake, "land", land)
+    monkeypatch.setattr(intake, "valid_prior", lambda *args: True)
+    projected = tmp_path / "projected"
+    result = intake.acquire(None, tmp_path, projected, prior, last, date(2026, 12, 2))
+    assert len(attempted) == len(intake.SPECS)
+    assert result[product]["state"] == "cached"
+    assert result[product]["last_success_at"] == prior["sources"][0]["last_success_at"]
+    assert result[product]["failure_detail"].startswith(product + ": " + type(exception).__name__)
+    assert (projected / intake.projection_path(product)).read_bytes() == cached.read_bytes()
+
+
+def test_source_change_acceptance_is_scoped_recorded_and_cannot_bypass_schema(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ingest.v2.errors import PipelineError
+
+    product = "cqc/locations"
+    spec = intake.REGISTRY[product]
+    projected = tmp_path / "projected"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    with pytest.raises(PipelineError, match="manual dispatch"):
+        refresh.source_overrides(product, "Reviewed scope expansion")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    accepted = refresh.source_overrides(product, "Reviewed scope expansion")
+    for products, reason in [(product, ""), ("unknown", "reason"), ("ons/postcodes", "reason")]:
+        with pytest.raises(PipelineError):
+            refresh.source_overrides(products, reason)
+    monkeypatch.setattr(intake, "land_spec", lambda *args, **kwargs: SimpleNamespace(
+        url="https://example.invalid/source", raw_sha256="a", sha256="a", raw_bytes=1, size=1,
+        publisher_date=None, edition=None, last_modified=None))
+    monkeypatch.setattr(intake, "prepare_cqc_file", lambda *args, **kwargs: None)
+    monkeypatch.setattr(intake, "measure_source", lambda *args: 200)
+    monkeypatch.setattr(intake, "registry_shape", lambda *args: None)
+    prior = {product: {"raw_rows": 100}}
+    with pytest.raises(PipelineError, match="row count"):
+        intake.land(None, spec, tmp_path, projected, prior, date(2026, 12, 2))
+    monkeypatch.setattr(intake, "project_file", lambda *args, **kwargs: 200)
+    row = intake.land(None, spec, tmp_path, projected, prior, date(2026, 12, 2), accepted)[product]
+    assert row["band_override"] and row["override_reason"] == accepted[product]
+
+    def broken_schema(*args, **kwargs):
+        assert kwargs["require_evidence"]
+        raise PipelineError("Missing evidence columns")
+
+    monkeypatch.setattr(intake, "project_file", broken_schema)
+    with pytest.raises(PipelineError, match="Missing evidence"):
+        intake.land(None, spec, tmp_path, projected, prior, date(2026, 12, 2), accepted)
+
+
+def test_quiet_weeks_refresh_success_clock_before_cache_grace_is_consumed():
+    source = dict(product="ods/ets", sha256="a", projection_version="test", state="included",
+                  last_success_at="2026-12-15T00:00:00Z")
+    current = dict(sources=[source], code_fingerprint="same", rule_versions={})
+    ledger = {"requests": []}
+    preflight(current, ledger, None, date(2026, 12, 15), False)
+    prior = dict(current, sources=[dict(source, last_success_at="2026-12-01T00:00:00Z")])
+    assert preflight(current, ledger, prior, date(2026, 12, 14), False)
+    assert not preflight(current, ledger, prior, date(2026, 12, 15), False)
+    prior["sources"][0]["last_success_at"] = source["last_success_at"]
+    assert preflight(current, ledger, prior, date(2026, 12, 22), False)
+
+
+def test_degradation_summary_includes_products_bridge_and_maintained_review(tmp_path, monkeypatch):
+    from ingest.v2.operations import degradation, summary, workflow_status
+
+    manifest = dict(sources=[dict(product="ods/ets", state="cached"), dict(product="cqc/deactivated_locations", state="omitted")],
+                    enrichment_state="degraded", maintained_review={"state": "review_overdue"})
+    ledger = {"requests": [{"freshness_state": "stale"}]}
+    reasons = degradation(manifest, ledger)
+    assert len(reasons) == 5
+    assert len(degradation(manifest, ledger, bridge_enabled=False)) == 3
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    workflow_status(degraded="true", reasons="; ".join(reasons))
+    summary("Reference refresh", reasons)
+    assert "degraded=true" in (tmp_path / "outputs").read_text()
+    assert all(reason in (tmp_path / "summary").read_text() for reason in reasons)
+
+
+def test_public_diagnostics_retain_internal_details_and_hide_upstream_text():
+    import requests
+    from ingest.v2.errors import PipelineError, failure_detail
+
+    assert failure_detail(PipelineError("Invalid catalogue: unit pair")) == "Invalid catalogue: unit pair"
+    response = requests.Response()
+    response.status_code = 503
+    exc = requests.HTTPError("https://example.invalid/?token=secret", response=response)
+    assert failure_detail(exc) == "HTTPError HTTP 503"
+    assert "secret" not in failure_detail(KeyError("secret"))
+
+
+def test_contract_upgrade_refresh_does_not_reuse_old_cache_and_promotes_monotonically(v2_release, tmp_path, monkeypatch):
+    from ingest.channel import read_pointer
+    from ingest.v2.publisher import build
+    from ingest.v2.schema import fingerprint
+
+    api = Writer()
+    api.repo = "example/reference"
+    api.session = None
+    old_build = "20261201T090000Z-123456789abc-r60-a1"
+    old_manifest = dict(build_id=old_build, schema_version="2.0.0", contract_sha256="a" * 64)
+    old_bytes = json.dumps(old_manifest).encode()
+    pointer = dict(channel="reference-v2", schema_version="2.0.0", contract_sha256="a" * 64,
+                   build_id=old_build, immutable_release_tag=release_tag(old_build), manifest_asset="manifest.json",
+                   manifest_sha256=digest(old_bytes), promoted_at="2026-12-01T10:00:00Z", promotion_sequence=7,
+                   previous_build_id=old_build, previous_pointer_sha="a" * 40, promotion_kind="forward")
+    api.raw, api.sha = json.dumps(pointer).encode(), "b" * 40
+    with pytest.raises(ValueError, match="Incompatible"):
+        read_pointer(api.raw, fingerprint())
+
+    def download(session, url, path, **kwargs):
+        assert path.name == "manifest.json"  # Never fetch an incompatible cache or table.
+        path.write_bytes(old_bytes)
+
+    monkeypatch.setattr(refresh, "download", download)
+    monkeypatch.setattr(refresh, "acquire", lambda *args, **kwargs: {})
+    fixture_raw = Path(__file__).resolve().parents[1] / "dbt/fixtures"
+
+    def fixture_build(raw, out, **kwargs):
+        assert kwargs["accepted"] is None and kwargs["v1"] is None
+        return build(fixture_raw, out, fixtures=True, **kwargs)
+
+    monkeypatch.setattr(refresh, "build", fixture_build)
+    root, report = tmp_path / "candidate", tmp_path / "report.json"
+    refresh.refresh(api, root, report, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    assert json.loads((root / "release_diff.json").read_text())["comparison_kind"] == "incompatible_baseline"
+    m = stable_metadata(root)
+    (root / "manifest.json").write_text(json.dumps(m))
+    monkeypatch.setattr(promote, "verify", lambda *args: m)
+    promote.publish(api, expected="b" * 40, expected_manifest=digest((root / "manifest.json").read_bytes()), root=root, work=tmp_path)
+    upgraded = read_pointer(api.raw, fingerprint(), previous=(7, digest(json.dumps(pointer).encode())))
+    assert upgraded["promotion_sequence"] == 8 and upgraded["previous_contract_sha256"] == "a" * 64
+
+
+def test_known_pre_cutover_bridge_shape_is_normalised_then_validated(tmp_path):
+    code = "W001"
+    stamp = "2026-12-01T09:00:00Z"
+    entry = dict(bridge.blank(), lookup_outcome="success_empty", last_attempt_at=stamp,
+                 last_success_at=stamp, response_sha256=bridge.checksum(None))
+    path = tmp_path / "ord.json"
+    bridge.write_artifact(path, [code], {code: entry})
+    artifact = json.loads(path.read_text())
+    del artifact["manifest"]["eligible_codes"]
+    artifact["entries"][code]["lookup_outcome"] = "not_attempted"
+    artifact["manifest"]["entries_sha256"] = bridge.checksum(artifact["entries"])
+    path.write_text(json.dumps(artifact))
+    assert bridge.load(path, [code])[code] == entry
+    artifact["entries"][code]["last_attempt_at"] = None
+    artifact["manifest"]["entries_sha256"] = bridge.checksum(artifact["entries"])
+    path.write_text(json.dumps(artifact))
+    with pytest.raises(ValueError, match="outcome or timestamps"):
+        bridge.load(path, [code])
+
+
+def test_bridge_parser_shape_error_is_a_per_code_failure(monkeypatch):
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"Organisation": {"OrgId": {"extension": "W001"}, "GeoLoc": []}}
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(bridge.requests, "Session", Session)
+    assert bridge.fetcher()("W001", bridge.time.monotonic() + 10) == (None, "AttributeError")
+
+
+def test_failure_report_retains_acquisition_details(tmp_path, monkeypatch):
+    import sys
+    from ingest.v2.errors import PipelineError
+
+    report = tmp_path / "diagnostics.json"
+    monkeypatch.setattr(sys, "argv", ["refresh", "--out", str(tmp_path / "out"), "--report", str(report)])
+    monkeypatch.setattr(refresh, "GitHub", lambda *args: None)
+
+    def fail(*args, **kwargs):
+        report.write_text(json.dumps({"sources": [{"product": "ods/ets", "state": "omitted",
+                                                   "failure_detail": "ods/ets: HTTPError HTTP 503"}]}))
+        raise PipelineError("Required products unavailable: ods/ets")
+
+    monkeypatch.setattr(refresh, "refresh", fail)
+    with pytest.raises(SystemExit, match="Required products unavailable: ods/ets"):
+        refresh.main()
+    data = json.loads(report.read_text())
+    assert data["action"] == "fail" and data["sources"][0]["failure_detail"].endswith("HTTP 503")
+    assert data["failure_detail"] == "Required products unavailable: ods/ets"

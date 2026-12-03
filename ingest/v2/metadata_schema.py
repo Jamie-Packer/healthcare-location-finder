@@ -7,6 +7,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError
 
 from ingest.channel import SHA256
+from .errors import PipelineError
 from .bridge import AGE_DAYS, OUTCOMES, VERSION as BRIDGE_VERSION, instant
 
 VERSION = "1.0.0"
@@ -91,13 +92,13 @@ def verify_json(acquisition,diff,manifest):
             VALIDATORS[name].validate(payload)
         except ValidationError as exc:
             path = ".".join(map(str,exc.absolute_path))
-            raise ValueError(f"Invalid {name} at {path or 'root'} ({exc.validator})") from None
+            raise PipelineError(f"Invalid {name} at {path or 'root'} ({exc.validator})") from None
     requests = acquisition["requests"]
     codes = [r["canonical_identifier"] for r in requests]
     if codes!=sorted(set(codes)) or acquisition["totals"]!=dict(Counter(r["lookup_outcome"] for r in requests)):
-        raise ValueError("Acquisition ledger inventory mismatch")
+        raise PipelineError("Acquisition ledger inventory mismatch")
     if diff["comparison_kind"]!=manifest["comparison_kind"]:
-        raise ValueError("Comparison kind differs from manifest")
+        raise PipelineError("Comparison kind differs from manifest")
     for row in requests:
         if row["last_success_at"]:
             success = instant(row["last_success_at"])
@@ -107,6 +108,6 @@ def verify_json(acquisition,diff,manifest):
                      else "cached_usable")
             if (attempt is None or success>attempt or age!=row["cache_age_days"] or state!=row["freshness_state"]
                     or (row["lookup_outcome"].startswith("success") and success != attempt)):
-                raise ValueError("Lookup age and freshness disagree with the successful check")
+                raise PipelineError("Lookup age and freshness disagree with the successful check")
             if row["cache_used"] != (row["source_edition_id"] is not None and state!="fresh"):
-                raise ValueError("Lookup cache use disagrees with the included projection")
+                raise PipelineError("Lookup cache use disagrees with the included projection")

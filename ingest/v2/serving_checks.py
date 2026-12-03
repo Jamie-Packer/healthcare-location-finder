@@ -1,5 +1,6 @@
 """Validate materialised consumer interfaces against their base evidence."""
 
+from .errors import PipelineError
 from .checks import reject
 from .filters import index_query
 from .schema import ASSETS, MATCH_INPUT_FIELDS, SQL_TYPES, TERM_EXACT_FIELDS, columns
@@ -13,7 +14,7 @@ def verify_interfaces(db, directory, build):
         actual = db.execute("describe select * from " + src).fetchall()
         expected = columns(interface)
         if [(r[0], r[1]) for r in actual] != [(n, SQL_TYPES[t[0]]) for n, t in expected]:
-            raise ValueError(f"Wrong serving profile for {name}")
+            raise PipelineError(f"Wrong serving profile for {name}")
         db.execute(f"create view {name} as select * from {src}")
         conditions = [f"{n} is null" for n,t in expected if t.endswith("!")]
         conditions.extend(f"{n}=''" for n,t in expected if t.startswith("T"))

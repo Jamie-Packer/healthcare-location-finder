@@ -12,6 +12,7 @@ import zipfile
 from ingest.channel import SHA256, release_tag
 from ingest.contract import attribution_markdown
 from ingest.download import sha256_file
+from .errors import PipelineError
 from .checks import reject, validate
 from .metadata_schema import verify_json
 from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, SQL_TYPES, columns, references, primary, fingerprint, enum_values
@@ -51,7 +52,7 @@ def write_zip(path, files):
 
 def checked_asset(path,record):
     if not path.is_file() or asset(path)!={"sha256":record["sha256"],"bytes":record["bytes"]}:
-        raise ValueError(f"Asset verification failed for {path.name}")
+        raise PipelineError(f"Asset verification failed for {path.name}")
 
 
 def export(db, work, out, manifest, diff):
@@ -92,38 +93,38 @@ def export(db, work, out, manifest, diff):
 
 def validate_manifest(m):
     if m["schema_version"]!=VERSION or m["contract_sha256"]!=fingerprint():
-        raise ValueError("Unsupported reference contract")
+        raise PipelineError("Unsupported reference contract")
     release_tag(m["build_id"],"preview")
     try:
         built_at = datetime.fromisoformat(m.get("built_at"))
     except (TypeError, ValueError) as exc:
-        raise ValueError("Invalid build timestamp") from exc
+        raise PipelineError("Invalid build timestamp") from exc
     if built_at.utcoffset() != timezone.utc.utcoffset(None):
-        raise ValueError("Build timestamp must be UTC")
+        raise PipelineError("Build timestamp must be UTC")
     if m.get("evaluation_date") != built_at.date().isoformat():
-        raise ValueError("Evaluation date differs from the UTC build date")
+        raise PipelineError("Evaluation date differs from the UTC build date")
     if set(m["tables"])!=set(TABLES) or m["serving"]!=ASSETS:
-        raise ValueError("Unexpected table inventory")
+        raise PipelineError("Unexpected table inventory")
     if set(m["assets"])!={t+".parquet" for t in [*TABLES,*ASSETS]}|{"source-cache.zip"}:
-        raise ValueError("Unexpected asset inventory")
+        raise PipelineError("Unexpected asset inventory")
     if set(m["metadata"])!=set(METADATA) or m["validation_result"]!="passed":
-        raise ValueError("Invalid release metadata")
+        raise PipelineError("Invalid release metadata")
     if not re.fullmatch(r"[0-9a-f]{40}",m["commit"]) or type(m["worktree_dirty"]) is not bool:
-        raise ValueError("Invalid source provenance")
+        raise PipelineError("Invalid source provenance")
     if (type(m["required_core_complete"]) is not bool or m["data_scope"] not in ("fixture","full")
             or m.get("acquisition_mode") not in ("checked", "pinned")):
-        raise ValueError("Invalid coverage manifest")
+        raise PipelineError("Invalid coverage manifest")
     from .intake import freshness_policy
     if m.get("freshness_policy") != freshness_policy():
-        raise ValueError("Invalid product freshness policy")
+        raise PipelineError("Invalid product freshness policy")
     for record in [*m["assets"].values(),*m["metadata"].values(),*m["cache_members"].values()]:
         if (set(record)!={"sha256","bytes"} or type(record["bytes"]) is not int or record["bytes"]<=0
                 or not re.fullmatch(SHA256,record["sha256"])):
-            raise ValueError("Invalid release asset metadata")
+            raise PipelineError("Invalid release asset metadata")
     for table in TABLES:
         row=m["tables"][table]
         if set(row) != {"rows", "columns"} or row["columns"]!=[list(x) for x in columns(table)] or type(row["rows"])!=int or row["rows"]<0:
-            raise ValueError(f"Invalid manifest table {table}")
+            raise PipelineError(f"Invalid manifest table {table}")
 
 
 def verify_coverage(db,manifest):
@@ -134,20 +135,20 @@ def verify_coverage(db,manifest):
     rows=manifest["sources"]
     products={r["product"]:r for r in rows}
     if len(products)!=len(rows) or set(editions)!={r["product"] for r in rows if r["state"]!="omitted"}:
-        raise ValueError("Coverage differs from staged source editions")
+        raise PipelineError("Coverage differs from staged source editions")
     if manifest["required_core_complete"] and not REQUIRED <= editions.keys():
-        raise ValueError("Required-core coverage is incomplete")
+        raise PipelineError("Required-core coverage is incomplete")
     for product,digest in editions.items():
         row=products[product]
         if row["sha256"]!=digest or row["state"] not in ("included","cached"):
-            raise ValueError("Coverage content hash or state is invalid")
+            raise PipelineError("Coverage content hash or state is invalid")
         if manifest["data_scope"]=="full":
             registry_shape(product,row["rows"],row.get("raw_rows"))
         if manifest["acquisition_mode"]=="checked" and product!=MAINTAINED:
             evaluation=datetime.fromisoformat(manifest["built_at"]).date()
             success=datetime.fromisoformat(row["last_success_at"]).date()
             if not 0<=(evaluation-success).days<=CACHE_DAYS[REGISTRY[product].key]:
-                raise ValueError("Included product has expired or invalid check time")
+                raise PipelineError("Included product has expired or invalid check time")
 
 
 def verify_cache(path, manifest, output=None):
@@ -158,16 +159,16 @@ def verify_cache(path, manifest, output=None):
     required = {projection_path(row["product"]) for row in manifest["sources"] if row["state"] != "omitted"}
     with zipfile.ZipFile(path) as archive:
         if sorted(archive.namelist()) != sorted(expected) or set(expected) - {'ord-artifact.json'} != required or not expected.keys() <= known:
-            raise ValueError("Invalid source cache inventory")
+            raise PipelineError("Invalid source cache inventory")
         for name, record in expected.items():
             if archive.getinfo(name).file_size != record["bytes"]:
-                raise ValueError("Invalid source cache member size")
+                raise PipelineError("Invalid source cache member size")
             if output is not None:
                 checked_asset(Path(archive.extract(name, output)), record)
             else:
                 with archive.open(name) as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
-                        raise ValueError(f"Invalid source cache member hash: {name}")
+                        raise PipelineError(f"Invalid source cache member hash: {name}")
 
 
 def verify(directory):
@@ -184,14 +185,14 @@ def verify(directory):
             src = f"read_parquet({literal(directory/(table+'.parquet'))})"
             fields = [(n, SQL_TYPES[t[0]]) for n, t in columns(table)]
             if [(r[0], r[1]) for r in db.execute("describe select * from "+src).fetchall()] != fields:
-                raise ValueError(f"Incorrect Parquet schema for {table}")
+                raise PipelineError(f"Incorrect Parquet schema for {table}")
             db.execute(f"create view {table} as select * from {src}")
             if db.execute(f"select count(*) from {table}").fetchone()[0] != m["tables"][table]["rows"]:
-                raise ValueError(f"Row count mismatch for {table}")
+                raise PipelineError(f"Row count mismatch for {table}")
             pk = primary(table)
             if db.execute(f"select 1 from (select {pk},lag({pk}) over() as previous from {table}) "
                           f"where {pk}<previous limit 1").fetchone():
-                raise ValueError(f"Row order mismatch for {table}")
+                raise PipelineError(f"Row order mismatch for {table}")
         validate(db)
         reject(db, "association evaluation date", f"""select 1 from entity_location
             where evaluation_date is distinct from date {literal(m['evaluation_date'])}""")
@@ -200,6 +201,6 @@ def verify(directory):
             if r["source_edition_id"] and not db.execute("""select 1 from source_edition where
                 source_edition_id=? and source_product_id=? and content_sha256=?""",
                 [r["source_edition_id"],r["product_id"]+"/"+r["canonical_identifier"],r["response_sha256"]]).fetchone():
-                raise ValueError("Acquisition ledger refers to a different source edition")
+                raise PipelineError("Acquisition ledger refers to a different source edition")
         verify_interfaces(db, directory, m["build_id"])
     return m

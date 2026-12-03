@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from ingest.v2.identity import postcode
+from ingest.v2.errors import SourceSchemaError
 
 CIW_KEEP = {
     "Care Home Service": {"Adults With Nursing", "Adults Without Nursing"},
@@ -179,7 +180,7 @@ def _require_headers(fieldnames: list[str] | None, required: tuple[str, ...], la
     present = {name.strip() for name in (fieldnames or []) if name}
     missing = [name for name in required if name not in present]
     if missing:
-        raise RuntimeError(f"{label} is missing columns: " + ", ".join(missing))
+        raise SourceSchemaError(f"{label} is missing columns: " + ", ".join(missing))
 
 
 def _mapped_rows(
@@ -255,12 +256,12 @@ def convert_rqia(source: Path, dest: Path) -> int:
         workbook.close()
     header_at = _rqia_header(grid)
     if header_at is None:
-        raise RuntimeError("RQIA register has no Service ID header")
+        raise SourceSchemaError("RQIA register has no Service ID header")
     headers = [_clean(cell) for cell in grid[header_at]]
     indexes = {label: headers.index(label) for label in RQIA_FIELDS if label in headers}
     missing = [label for label in RQIA_FIELDS if label not in indexes]
     if missing:
-        raise RuntimeError("RQIA register is missing " + ", ".join(missing))
+        raise SourceSchemaError("RQIA register is missing " + ", ".join(missing))
     indexes.update({label:headers.index(label) for label in RQIA_OPTIONAL_FIELDS if label in headers})
     fields = RQIA_FIELDS | RQIA_OPTIONAL_FIELDS
     rows: list[dict[str, str]] = []

@@ -281,6 +281,7 @@ def locations(db,w,orgs,nhs_crosswalks):
     groups=defaultdict(list)
     for unit in graph.groups():
         anchor=min(unit,key=lambda r:(sites[r]["ns"]!="ods",sites[r]["ns"] not in ("phs_hospital","phs_practice"),
+                                     sites[r]["ns"] == "hsc_seed_site",
                                      sites[r]["code"],r))
         def preference(r):
             v=sites[r]

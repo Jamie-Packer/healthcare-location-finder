@@ -3,19 +3,18 @@
 from datetime import date, datetime, timezone
 from pathlib import Path
 import shutil
-import zipfile
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import duckdb
-import requests
 
-from ingest.download import land_spec, prepare_cqc_file, prepare_nspl, sha256_file
+from ingest.download import land_spec, prepare_cqc_file, prepare_nspl
 from ingest.registry import SPECS
 from ingest.sources import CQC_DEACTIVATED
 from ingest.validate import ValidationError, measure_source, within_band
+from .errors import PipelineError, failure_detail
 from .package import checked_asset, verify_cache
 from .products import (
-    LOOKUPS, LOOKUP_VERSION, PRODUCTS, PROJECTION_VERSION, projection_path, project_file, read_projection,
+    LOOKUPS, LOOKUP_FIELDS, LOOKUP_VERSION, PROJECTION_VERSION, projection_path, project_file, read_projection,
 )
 
 OGL = "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/"
@@ -80,7 +79,7 @@ def registry_shape(product, row_count, raw_count, fixtures=False):
     else:
         minimum = REGISTRY[product].minimum_rows
     if row_count < minimum:
-        raise ValueError(f"{product} has {row_count:,} retained rows. Expected at least {minimum:,}.")
+        raise PipelineError(f"{product} has {row_count:,} retained rows. Expected at least {minimum:,}.")
 
 
 def valid_prior(path, product, row, today):
@@ -97,43 +96,67 @@ def valid_prior(path, product, row, today):
     return count == row["rows"]
 
 
-def land(session, spec, raw, projected, prior, today):
+def validate_lookup(path, product, raw_count):
+    from .storage import literal
+
+    source = (f"read_parquet({literal(path)})" if path.suffix == ".parquet" else
+              f"read_csv({literal(path)},all_varchar=true,header=true)")
+    with duckdb.connect() as db:
+        supplied = {row[0] for row in db.execute("describe select * from " + source).fetchall()}
+        missing = set(LOOKUP_FIELDS[product].split(",")) - supplied
+        if missing:
+            raise PipelineError(f"{product} missing evidence columns: " + ", ".join(sorted(missing)))
+        count = db.execute("select count(*) from " + source).fetchone()[0]
+    registry_shape(product, count, raw_count)
+
+
+def land(session, spec, raw, projected, prior, today, overrides=None):
     item = land_spec(session, spec, refresh=True, today=today, raw=raw)
     if spec.kind == "cqc":
         prepare_cqc_file(spec.key, refresh=True, raw=raw)
     elif spec.kind == "nspl":
         prepare_nspl(refresh=True, raw=raw)
-    count = measure_source(raw, spec)
+    try:
+        count = measure_source(raw, spec)
+    except ValidationError as exc:
+        # This validator constructs messages from registered paths, column
+        # names and counts, without interpolating payload rows or HTTP text.
+        raise PipelineError(str(exc)) from None
     old_count = next((prior.get(p, {}).get("raw_rows") for p in products_for(spec)), None)
-    if not within_band(count, old_count, spec.row_band, spec.row_band_floor):
-        raise ValueError("Source row count is outside the expected range")
+    overrides = overrides or {}
+    override = all(p in overrides for p in products_for(spec))
+    if not override and not within_band(count, old_count, spec.row_band, spec.row_band_floor):
+        raise PipelineError(f"Source row count outside the expected range: {old_count} -> {count} "
+                            f"(band {spec.row_band:.0%}, floor {spec.row_band_floor})")
     now = datetime.now(timezone.utc).isoformat()
     rows = {}
     for product in products_for(spec):
         if product in LOOKUPS:
             path = raw / (product + (".parquet" if product == "ons/postcodes" else ".csv"))
             if not path.is_file() or path.stat().st_size == 0:
-                raise ValueError(f"Missing lookup for {product}")
+                raise PipelineError(f"Missing lookup for {product}")
+            validate_lookup(path, product, count)
         else:
-            retained = project_file(raw, product, projected / projection_path(product))
+            retained = project_file(raw, product, projected / projection_path(product), require_evidence=True)
             registry_shape(product,retained,count)
         rows[product] = dict(state="included", source_key=spec.key, raw_rows=count, last_success_at=now,
                              checked_at=now, failure_reason=None, source_url=public_locator(item.url),
                              upstream_sha256=item.raw_sha256 or item.sha256, upstream_bytes=item.raw_bytes or item.size,
                              publisher=spec.publisher, licence_url=OGL,
                              published_date=item.publisher_date, upstream_edition=item.edition,
-                             last_modified=item.last_modified, projection_version=version(product))
+                             last_modified=item.last_modified, projection_version=version(product),
+                             band_override=bool(product in overrides), override_reason=overrides.get(product))
     return rows
 
 
-def acquire(session, raw, projected, previous, last_good, today):
+def acquire(session, raw, projected, previous, last_good, today, *, overrides=None, diagnostics=None):
     ledger = {}
     prior = prior_sources(previous)
     for spec in SPECS:
         try:
-            ledger.update(land(session,spec,raw,projected,prior,today))
-        except (OSError,ValueError,RuntimeError,UnicodeError,ValidationError,duckdb.Error,
-                requests.RequestException,zipfile.BadZipFile) as exc:
+            kwargs = {"overrides": overrides} if overrides else {}
+            ledger.update(land(session,spec,raw,projected,prior,today,**kwargs))
+        except Exception as exc:
             checked = datetime.now(timezone.utc).isoformat()
             products = products_for(spec)
             # Restore all members of an acquisition together, including lookup names.
@@ -151,10 +174,15 @@ def acquire(session, raw, projected, previous, last_good, today):
                     **(prior[p] if can_restore else {}),
                     "state":"cached" if can_restore else "omitted",
                     "source_key":spec.key,"checked_at":checked,"failure_reason":type(exc).__name__,
+                    "failure_detail":f"{p}: {failure_detail(exc)}",
+                    "band_override":False,"override_reason":None,
                     "projection_version":version(p),"publisher":spec.publisher,"licence_url":OGL,
                 }
-                print(f"{p}: {ledger[p]['state']} ({type(exc).__name__})", flush=True)
+                print(f"{p}: {ledger[p]['state']} ({failure_detail(exc)})", flush=True)
+    if diagnostics:
+        from .package import write_json
+        write_json(diagnostics, {"action":"acquired", "sources":[{"product":p, **r} for p,r in ledger.items()]})
     missing = sorted(p for p in REQUIRED - {MAINTAINED} if ledger[p]["state"] == "omitted")
     if missing:
-        raise ValueError("Required products unavailable: " + ", ".join(missing))
+        raise PipelineError("Required products unavailable: " + ", ".join(missing))
     return ledger

@@ -10,34 +10,39 @@ from tempfile import TemporaryDirectory
 from ingest.download import http_session, land_spec, sha256_file
 from ingest.registry import SPECS
 from . import bridge
-from .github import BridgeCacheUnavailable, GitHub
-from .intake import acquire, cached_inputs
+from .github import GitHub
+from .intake import acquire, cached_inputs, REGISTRY
+from .errors import PipelineError, failure_detail
+from .operations import summary, workflow_status
 from .package import write_json
 from .products import projection_path
 from .publisher import build
 from .release_io import ROOT, READ_ERRORS, bound_manifest, download, parse_pointer, repository, asset_url
-from .schema import TABLES
+from .schema import TABLES, VERSION, fingerprint
 
 
-def output_fields(**fields):
-    if path := os.getenv("GITHUB_OUTPUT"):
-        with Path(path).open("a",encoding="utf-8") as dest:
-            for name,value in fields.items():
-                if "\n" in str(value) or "\r" in str(value):
-                    raise ValueError("Unexpected workflow output value")
-                dest.write(f"{name}={value}\n")
+output_fields = workflow_status
 
 
 def current(api, scratch):
     raw, sha = api.pointer()
     if raw is None:
         return None, sha, None, scratch/"previous"
-    pointer = parse_pointer(raw)
+    pointer = parse_pointer(raw, supported=False)
     root = scratch/"previous"
     root.mkdir()
     path = root/"manifest.json"
     tag = pointer["immutable_release_tag"]
     download(api.session,asset_url(api.repo,tag,path.name),path,max_bytes=2_000_000)
+    if pointer["contract_sha256"] != fingerprint() or pointer["schema_version"] != VERSION:
+        from ingest.channel import digest
+        manifest = json.loads(path.read_bytes())
+        if digest(path.read_bytes()) != pointer["manifest_sha256"] or any(
+                manifest.get(field) != pointer[field] for field in ("build_id", "schema_version", "contract_sha256")):
+            raise PipelineError("Incompatible predecessor manifest differs from its channel pointer")
+        # Preserve the verified comparison label, sequence and expected Git SHA.
+        # No cache or data assets from this contract may enter the new build.
+        return None, sha, tag, root
     manifest = bound_manifest(path.read_bytes(),pointer)
     return manifest, sha, tag, root
 
@@ -61,7 +66,7 @@ def migration_baseline(api, root):
     return root
 
 
-def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=False, now=None):
+def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=False, now=None, overrides=None):
     now = now or datetime.now(timezone.utc)
     out.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(prefix="refresh-",dir=out.parent) as tmp, http_session() as session:
@@ -79,7 +84,7 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
                 cache = root/"unavailable"
                 print("Prior source cache could not be verified.",flush=True)
         raw, projected = root/"raw", root/"projected"
-        acquisitions = acquire(session,raw,projected,previous,cache,now.date())
+        acquisitions = acquire(session,raw,projected,previous,cache,now.date(), overrides=overrides, diagnostics=report)
         bridge_path = None
         if bridge_enabled:
             codes = bridge.universe(raw,projected/projection_path("ods/wlhbsite"),now.date())
@@ -93,16 +98,20 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
                     bridge_path = cache/"ord-artifact.json"
                 except READ_ERRORS:
                     pass
-        baseline = lambda: comparison(api,tag,previous,prior)
-        v1 = migration_baseline(api,root/"legacy") if previous is None else None
+        def baseline():
+            return comparison(api,tag,previous,prior) if previous else (prior if tag else None)
+        v1 = migration_baseline(api,root/"legacy") if tag is None else None
         identifier = build(raw,out,v1=v1,bridge=bridge_path,now=now,projected=projected,
                            acquisitions=acquisitions,accepted=previous,baseline=baseline,
-                           diagnostics=report,force=force)
+                           diagnostics=report,force=force,overrides=overrides,bridge_enabled=bridge_enabled)
+        data=json.loads(report.read_text(encoding="utf-8"))
+        reasons = data.get("degradation_reasons", [])
+        summary("Reference refresh", ["Prepared candidate" if identifier else "Compatible outputs unchanged", *reasons])
         if identifier:
-            data=json.loads(report.read_text(encoding="utf-8"))
             data.update(action="prepared",manifest_sha=sha256_file(out/"manifest.json"))
             write_json(report,data)
-        output_fields(action="prepared" if identifier else "skip", expected_sha=sha or "",
+        output_fields(action="prepared" if identifier else "skip", degraded=str(bool(reasons)).lower(),
+                      reasons="; ".join(reasons), expected_sha=sha or "",
                       manifest_sha=sha256_file(out/"manifest.json") if identifier else "",
                       build_id=identifier or "", artifact=f"reference-v2-r{os.getenv('GITHUB_RUN_ID','local')}-a{os.getenv('GITHUB_RUN_ATTEMPT','1')}")
         return identifier
@@ -122,7 +131,33 @@ def prepare_bridge(api, branch, out, *, allow_reseed=False):
         prior = bridge.load(path,codes,branch=branch) if path else {}
         entries = bridge.sweep(codes,prior,bridge.fetcher())
         bridge.write_artifact(out,codes,entries,branch=branch)
-        print("Lookup outcomes",bridge.outcome_totals(entries),flush=True)
+        totals = bridge.outcome_totals(entries)
+        print("Lookup outcomes",totals,flush=True)
+        # The artifact remains a successful, usable ledger even with failed checks.
+        # Turning this job red would hide it from the successful-run collector.
+        summary("ORD lookup coverage", [f"{key}: {value}" for key,value in sorted(totals.items())])
+        if totals.get("failed") or totals.get("not_attempted"):
+            print("::warning::ORD coverage is incomplete. See the lookup summary.", flush=True)
+
+
+def source_overrides(products, reason):
+    keys = {p.strip() for p in products.split(",") if p.strip()}
+    if not keys:
+        if reason.strip():
+            raise PipelineError("A source-change reason requires explicit product keys")
+        return {}
+    if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise PipelineError("Source-change acceptance is restricted to manual dispatch")
+    if keys - REGISTRY.keys():
+        raise PipelineError("Unknown source-change products: " + ", ".join(sorted(keys - REGISTRY.keys())))
+    if not reason.strip() or len(reason) > 300 or "\n" in reason or "\r" in reason:
+        raise PipelineError("Provide one public source-change reason of at most 300 characters")
+    # A multi-file acquisition has one row band and must be reviewed as a whole.
+    from .intake import products_for
+    for p in keys:
+        if not set(products_for(REGISTRY[p])) <= keys:
+            raise PipelineError("Accept every product of a multi-file acquisition together")
+    return dict.fromkeys(sorted(keys), reason.strip())
 
 
 def main():
@@ -135,6 +170,8 @@ def main():
     parser.add_argument("--force",action="store_true")
     parser.add_argument("--reseed-bridge",action="store_true",default=os.getenv("ORD_RESEED") == "true",
                         help="Start the ORD ledger over only when no prior artifact verifies")
+    parser.add_argument("--accept-source-change", default=os.getenv("ACCEPT_SOURCE_CHANGE", ""))
+    parser.add_argument("--source-change-reason", default=os.getenv("SOURCE_CHANGE_REASON", ""))
     args = parser.parse_args()
     repo = os.getenv("GITHUB_REPOSITORY") or repository()
     if repo != repository():
@@ -142,19 +179,19 @@ def main():
     args.report.parent.mkdir(parents=True,exist_ok=True)
     api = GitHub(repo,os.getenv("GH_TOKEN"))
     try:
+        overrides = source_overrides(args.accept_source_change, args.source_change_reason)
         if args.command=="bridge":
             prepare_bridge(api,args.branch,args.out,allow_reseed=args.reseed_bridge)
         else:
-            value = refresh(api,args.out,args.report,branch=args.branch,bridge_enabled=args.bridge,force=args.force)
+            value = refresh(api,args.out,args.report,branch=args.branch,bridge_enabled=args.bridge,force=args.force,overrides=overrides)
             print(f"Prepared {value}" if value else "Compatible outputs remain current.")
     except Exception as exc:
-        write_json(args.report,{"action":"fail","failure_type":type(exc).__name__})
-        # A download URL or server response might contain credentials. The
-        # acquisition ledger reports the failing product and typed outcome.
-        if isinstance(exc, BridgeCacheUnavailable) or (
-                isinstance(exc, ValueError) and str(exc).startswith("Required products unavailable: ")):
-            raise SystemExit(str(exc)) from None
-        raise SystemExit(f"Reference refresh failed ({type(exc).__name__}).") from None
+        data = json.loads(args.report.read_text()) if args.report.is_file() else {}
+        detail = failure_detail(exc)
+        data.update(action="fail", failure_type=type(exc).__name__, failure_detail=detail)
+        write_json(args.report,data)
+        summary("Reference refresh failed", [detail])
+        raise SystemExit(f"Reference refresh failed: {detail}") from None
 
 
 if __name__=="__main__":

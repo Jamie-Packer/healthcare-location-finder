@@ -2,6 +2,16 @@ name: Refresh healthcare reference v1
 
 on:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Accept a reviewed v1 row-count change
+        type: boolean
+        default: false
+      reset_history:
+        description: Rebuild v1 history when the previous history cannot be restored
+        type: boolean
+        default: false
 
 concurrency:
   group: data-refresh
@@ -37,6 +47,8 @@ jobs:
         id: refresh
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE_REFRESH: ${{ inputs.force || false }}
+          RESET_HISTORY: ${{ inputs.reset_history || false }}
         run: |
           set -euo pipefail
           python -c 'from ingest.refresh import legacy_main; legacy_main()'

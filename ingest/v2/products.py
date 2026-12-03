@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ingest.convert import CIW_COLUMNS, CIW_EXTENT_FIELDS, INSPECTORATE_COLUMNS, RQIA_FIELDS, RQIA_OPTIONAL_FIELDS, OUTPUT_FIELDS
 from ingest.cqc_spreadsheet import ACTIVE_COLUMNS, DEACTIVATED_COLUMNS
+from .errors import PipelineError
 from .identity import canonical, normalise
 
 SEEDS = Path(__file__).resolve().parents[2] / "dbt" / "seeds"
@@ -30,6 +31,12 @@ REGISTERS = {
 }
 PRODUCTS = ["ods/" + p for p in ODS] + list(REGISTERS)
 LOOKUPS = ("ons/postcodes", "phs/council_board", *("ons/names/" + k for k in ("CTRY", "CTY", "RGN", "LAD", "ICB", "SICBL")))
+LOOKUP_FIELDS = {
+    "ons/postcodes": "postcode_compact,country_code,region_code,county_code,local_authority_code,icb_code,sicbl_code,terminated",
+    "phs/council_board": "council_code,council_name,health_board_code,health_board_name",
+    **{"ons/names/" + code: "code,name,ods_code" if code in ("ICB", "SICBL") else "code,name"
+       for code in ("CTRY", "CTY", "RGN", "LAD", "ICB", "SICBL")},
+}
 PROJECTION_VERSION = "public-fields-3"
 LOOKUP_VERSION = "lookup-2"
 PROVIDER_FIELDS = {"provider_name","provider_type","provider_urn","provider_id","company_number",
@@ -47,6 +54,12 @@ ODS_EXTRA = {
     "ets": {"operator":14}, "ephpsite": {"operator":14},
     "epraccur": {"commissioner":14, "operator_legal_start":15, "operator_legal_end":16, "operator":23, "primary_role":25},
     "npraccur": {"high_level_geography":3, "alternative":4, "address_1":5, "address_2":6, "address_3":None},
+}
+
+
+EVIDENCE_FIELDS = {
+    product: set(fields) - {"max_approved_places", "other_service_postcodes", "domiciliary_area"}
+    for product, (_, _, _, _, fields) in REGISTERS.items()
 }
 
 
@@ -68,15 +81,15 @@ def projection_path(product):
     return product + (".parquet" if product in LOOKUPS else ".jsonl")
 
 
-def project_file(raw, product, path):
+def project_file(raw, product, path, *, require_evidence=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     with path.open("w", encoding="utf-8", newline="\n") as out:
-        for locator, row in read_product(raw, product):
+        for locator, row in read_product(raw, product, require_evidence=require_evidence):
             out.write(canonical([locator, sorted(row.items())]) + "\n")
             count += 1
     if not count:
-        raise ValueError(f"Empty projection for {product}")
+        raise PipelineError(f"Empty projection for {product}")
     return count
 
 
@@ -91,12 +104,12 @@ def read_projection(path, product):
             if (type(locator) is not int or locator <= last_locator or len(row) != len(pairs)
                     or not row.keys() <= set(fields) or not row.get(identity, "").strip()
                     or any(not isinstance(value, str) for value in row.values())):
-                raise ValueError(f"Invalid cached projection for {product}")
+                raise PipelineError(f"Invalid cached projection for {product}")
             last_locator = locator
             declared = len(row)
             protect_provider_address(row)
             if len(row) != declared:
-                raise ValueError(f"Invalid provider address in {product} projection")
+                raise PipelineError(f"Invalid provider address in {product} projection")
             yield locator, row
 
 
@@ -125,14 +138,18 @@ def source_field(product, field):
     return NATIVE_FIELDS.get(product, {}).get(field, field)
 
 
-def read_product(root, product):
+def read_product(root, product, *, require_evidence=False):
     ods = product.startswith("ods/")
     path = SEEDS / "ni_hsc_hospitals.csv" if product.startswith("maintained/") else root / (product + ".csv")
     with path.open(newline="", encoding="utf-8-sig", errors="strict") as handle:
         if ods:
+            minimum = 10
+            if require_evidence:
+                from .intake import REGISTRY
+                minimum = max(minimum, REGISTRY[product].minimum_columns)
             for i, values in enumerate(csv.reader(handle), 1):
-                if len(values) < 10 or not values[0].strip():
-                    raise ValueError(f"Invalid {product} identity at row {i}")
+                if len(values) < minimum or not values[0].strip():
+                    raise PipelineError(f"Invalid {product} identity at row {i}")
                 row = {name: values[index] for name, index in ods_fields(product).items()
                        if index is not None and index < len(values)}
                 if product == "ods/epraccur":
@@ -144,12 +161,16 @@ def read_product(root, product):
             fields = REGISTERS[product][4]
             native = REGISTERS[product][0]
             if not {native, "name"}.issubset(reader.fieldnames or []):
-                raise ValueError(f"Missing identity/name in {product}")
+                raise PipelineError(f"Missing identity/name in {product}")
+            if require_evidence:
+                missing = EVIDENCE_FIELDS[product] - set(reader.fieldnames or [])
+                if missing:
+                    raise PipelineError(f"{product} missing evidence columns: " + ", ".join(sorted(missing)))
             for i, raw in enumerate(reader, 2):
                 row = {k:raw[k] for k in fields if k in raw and raw[k] is not None}
                 if row[native] == "Location ID":
                     continue
                 if not row[native].strip():
-                    raise ValueError(f"Missing identity in {product} row {i}")
+                    raise PipelineError(f"Missing identity in {product} row {i}")
                 protect_provider_address(row)
                 yield i, row

@@ -2,6 +2,11 @@ name: Promote healthcare reference v2
 
 on:
   workflow_call:
+    outputs:
+      degraded:
+        value: ${{ jobs.promote.outputs.degraded }}
+      reasons:
+        value: ${{ jobs.promote.outputs.reasons }}
     inputs:
       kind:
         required: true
@@ -54,6 +59,9 @@ permissions: {}
 
 jobs:
   promote:
+    outputs:
+      degraded: ${{ steps.publish.outputs.degraded }}
+      reasons: ${{ steps.publish.outputs.reasons }}
     concurrency:
       group: reference-v2-channel-promotion
       cancel-in-progress: false
@@ -95,6 +103,7 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ inputs.run_id || github.run_id }}
       - name: Verify immutable assets and update the channel
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ inputs.kind }}
@@ -110,3 +119,29 @@ jobs:
           else
             python -m ingest.v2.promote --kind "$KIND" --root data/build/reviewed
           fi
+
+  report:
+    needs: promote
+    if: always() && github.event_name == 'workflow_dispatch' && github.workflow == 'Promote healthcare reference v2' && needs.promote.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          RESULT: ${{ needs.promote.result }}
+          DEGRADED: ${{ needs.promote.outputs.degraded }}
+          REASONS: ${{ needs.promote.outputs.reasons }}
+        with:
+          script: |
+            const title = 'Reference v2 refresh needs attention';
+            const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state: 'open', per_page: 100});
+            const existing = issues.find(issue => issue.title === title && !issue.pull_request);
+            if (process.env.RESULT !== 'success' || process.env.DEGRADED === 'true') {
+              const body = `Promotion needs attention. ${process.env.REASONS || ''}\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              if (existing) await github.rest.issues.createComment({...context.repo, issue_number: existing.number, body});
+              else await github.rest.issues.create({...context.repo, title, body});
+              if (process.env.DEGRADED === 'true') core.setFailed('Promoted with degraded coverage');
+            } else if (existing) {
+              await github.rest.issues.update({...context.repo, issue_number: existing.number, state: 'closed'});
+            }

@@ -12,6 +12,7 @@ from ingest.download import sha256_file
 from .github import GitHub
 from .package import asset, validate_manifest, verify
 from .release_io import bound_manifest, parse_pointer, repository
+from .operations import workflow_status, summary
 
 ASSET_LIMIT = 2_147_483_648
 
@@ -119,7 +120,7 @@ def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=
         current_raw, revision = api.pointer()
         if revision != expected:
             raise ValueError("The expected channel revision is stale")
-        current = parse_pointer(current_raw) if current_raw else None
+        current = parse_pointer(current_raw, supported=False) if current_raw else None
         if kind == "rollback" and not current:
             raise ValueError("Rollback requires an existing channel")
         if kind == "forward" and current:
@@ -134,6 +135,9 @@ def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=
         else:
             m, manifest_sha = stage_release(api, root, expected_manifest,
                                                        "stable" if changes_channel else kind, scratch)
+        reasons = m.get("degradation_reasons", [])
+        workflow_status(degraded=str(bool(reasons)).lower(), reasons="; ".join(reasons))
+        summary("Reference promotion", [f"Operation: {kind}", f"Build: {m['build_id']}", *reasons])
         if not changes_channel:
             return release_tag(m["build_id"],kind)
         if current and current["build_id"] == m["build_id"]:
@@ -148,6 +152,8 @@ def publish(api, *, expected, expected_manifest, kind="forward", root=None, tag=
                        promotion_sequence=(current["promotion_sequence"]+1) if current else 1,
                        previous_build_id=current["build_id"] if current else None, previous_pointer_sha=expected,
                        promotion_kind=kind)
+        if current and current["contract_sha256"] != m["contract_sha256"]:
+            pointer["previous_contract_sha256"] = current["contract_sha256"]
         if kind=="rollback":
             pointer["rollback_reason"] = reason.strip()
         raw = (json.dumps(pointer,sort_keys=True,indent=2)+"\n").encode("utf-8")

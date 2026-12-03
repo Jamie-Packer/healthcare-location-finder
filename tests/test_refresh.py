@@ -126,7 +126,10 @@ def test_one_scheduled_publisher_with_legacy_fallback():
     v2 = refresh["jobs"]["build"]
     legacy = yaml.load((root / Path(call["uses"]).name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert refresh["on"]["schedule"] == [{"cron": "0 4 * * 1"}]
-    assert set(legacy["on"]) == {"workflow_call"}
+    assert set(legacy["on"]) == {"workflow_call", "workflow_dispatch"}
+    recovery = legacy["on"]["workflow_dispatch"]["inputs"]
+    assert set(recovery) == {"force", "reset_history"}
+    assert all(value["type"] == "boolean" and value["default"] == "false" for value in recovery.values())
     assert call["if"].startswith("github.event_name == 'schedule' &&")
     assert "REFERENCE_V2_PROMOTION_ENABLED != 'true'" in call["if"]
     assert "github.ref_name != " in call["if"]
@@ -134,5 +137,7 @@ def test_one_scheduled_publisher_with_legacy_fallback():
     assert "github.ref_name == " in v2["if"]
     for job in legacy["jobs"].values():
         assert all(call["permissions"][key] == "write" for key in job["permissions"])
-    assert any("legacy_main()" in step.get("run", "") for step in legacy["jobs"]["build"]["steps"])
+    step = next(step for step in legacy["jobs"]["build"]["steps"] if "legacy_main()" in step.get("run", ""))
+    assert "inputs.force" in step["env"]["FORCE_REFRESH"]
+    assert "inputs.reset_history" in step["env"]["RESET_HISTORY"]
 

@@ -42,11 +42,23 @@ def read_pointer(raw, contract, previous=None):
         raise ValueError("Invalid channel sequence")
     if not re.fullmatch(SHA256, pointer["manifest_sha256"]):
         raise ValueError("Invalid manifest SHA-256")
-    expected = dict(channel=CHANNEL, schema_version="2.0.0", contract_sha256=contract,
+    declared = pointer.get("contract_sha256")
+    schema = pointer.get("schema_version")
+    if not isinstance(declared, str) or not re.fullmatch(SHA256, declared):
+        raise ValueError("Invalid contract SHA-256")
+    if not isinstance(schema, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", schema):
+        raise ValueError("Invalid schema version")
+    if contract is not None and (declared != contract or schema != "2.0.0"):
+        raise ValueError("Incompatible release pointer")
+    expected = dict(channel=CHANNEL, schema_version=schema, contract_sha256=declared,
                     immutable_release_tag=release_tag(pointer["build_id"]),
                     manifest_asset="manifest.json")
     required = {"build_id", "manifest_sha256", "promoted_at", "promotion_sequence", "previous_build_id",
                 "previous_pointer_sha", "promotion_kind"}
+    if "previous_contract_sha256" in pointer:
+        if sequence == 1 or not re.fullmatch(SHA256, pointer["previous_contract_sha256"]):
+            raise ValueError("Invalid predecessor contract")
+        required.add("previous_contract_sha256")
     if pointer.get("promotion_kind") == "rollback":
         required.add("rollback_reason")
         reason = pointer.get("rollback_reason")

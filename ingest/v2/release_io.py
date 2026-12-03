@@ -9,6 +9,7 @@ import tempfile
 import requests
 
 from ingest.channel import BRANCH, digest, read_pointer
+from .errors import PipelineError
 from .package import validate_manifest
 from .schema import fingerprint
 
@@ -19,7 +20,7 @@ READ_ERRORS = (OSError, ValueError, KeyError, TypeError, requests.RequestExcepti
 def repository():
     value = json.loads((ROOT / "release.json").read_text(encoding="utf-8"))["repo"]
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", value, re.ASCII):
-        raise ValueError("Invalid release repository")
+        raise PipelineError("Invalid release repository")
     return value
 
 
@@ -44,12 +45,12 @@ def download(session, url, dest, *, expected=None, max_bytes=None):
                 for chunk in response.iter_content(1024 * 1024):
                     size += len(chunk)
                     if limit is not None and size > limit:
-                        raise ValueError(f"Asset exceeds declared size: {dest.name}")
+                        raise PipelineError(f"Asset exceeds declared size: {dest.name}")
                     sha.update(chunk)
                     spool.write(chunk)
             spool.close()
             if expected and (size != expected["bytes"] or sha.hexdigest() != expected["sha256"]):
-                raise ValueError(f"Asset verification failed: {dest.name}")
+                raise PipelineError(f"Asset verification failed: {dest.name}")
             temp.replace(dest)
         finally:
             spool.close()
@@ -58,16 +59,16 @@ def download(session, url, dest, *, expected=None, max_bytes=None):
 
 def bound_manifest(raw, pointer):
     if digest(raw) != pointer["manifest_sha256"]:
-        raise ValueError("Manifest digest differs from the channel")
+        raise PipelineError("Manifest digest differs from the channel")
     manifest = json.loads(raw)
     validate_manifest(manifest)
     if any(manifest[field] != pointer[field] for field in ("build_id", "schema_version", "contract_sha256")):
-        raise ValueError("Manifest identity differs from the channel")
+        raise PipelineError("Manifest identity differs from the channel")
     if (not manifest["required_core_complete"] or manifest["worktree_dirty"]
             or manifest["data_scope"] != "full" or manifest.get("acquisition_mode") != "checked"):
-        raise ValueError("Channel refers to a release ineligible for stable serving")
+        raise PipelineError("Channel refers to a release ineligible for stable serving")
     return manifest
 
 
-def parse_pointer(raw, previous=None):
-    return read_pointer(raw, fingerprint(), previous)
+def parse_pointer(raw, previous=None, *, supported=True):
+    return read_pointer(raw, fingerprint() if supported else None, previous)
