@@ -317,7 +317,7 @@ def test_rqia_independent_hospital_categories_preserve_native_scope(stage_db):
     ]
 
 
-def test_newer_organisation_name_is_preferred_with_older_alias_retained(stage_db):
+def test_newer_organisation_name_supersedes_current_alias_but_retains_source(stage_db):
     facts = Facts(Writer(stage_db), DATE)
     facts.product = "ods/etr"
     facts.edition = edition(stage_db, facts.product)
@@ -332,9 +332,10 @@ def test_newer_organisation_name_is_preferred_with_older_alias_retained(stage_db
     assert stage_db.execute("""select organisation_name, organisation_name_group_key, alias_text, is_preferred
         from organisation join search_entity using(organisation_id) join entity_alias using(entity_id)
         where anchor_record_id=? order by alias_text""", [rid]).fetchall() == [
-        ("Zebra Provider", key("ong1", "name-norm-1", "ZEBRA PROVIDER"), "Alpha Provider", False),
         ("Zebra Provider", key("ong1", "name-norm-1", "ZEBRA PROVIDER"), "Zebra Provider", True),
     ]
+    assert stage_db.execute("""select n.name_text from source_name n join source_observation o using(source_observation_id)
+        where o.source_record_id=? order by n.name_text""", [rid]).fetchall() == [("Alpha Provider",), ("Zebra Provider",)]
 
 
 def test_validator_rejects_missing_mapping_half_code_and_wrong_claim_owner(stage_db):
@@ -1118,3 +1119,152 @@ def test_phs_fourth_address_line_keeps_native_provenance(stage_db):
         join source_observation o using(source_observation_id) join source_record r using(source_record_id)
         where r.canonical_identifier='H-BLANK-LINE4' and a.attribute_key='address_4_blank'""").fetchall() == [
         ("AddressLine4", "address_4_blank", "supplied_blank")]
+
+
+@pytest.mark.parametrize("older_date,conforms", [("2025-01-01", True), ("2026-06-01", False), (None, False)])
+def test_organisation_conformance_and_current_claims_use_unsuperseded_observations(stage_db, older_date, conforms):
+    facts = Facts(Writer(stage_db), DATE)
+    for ns, product, code, versions in (
+        ("ciw_provider", "ciw/services", "DATED-PROVIDER", (
+            ("Old Legal Name", "00000001", older_date), ("New Legal Name", "00000002", "2026-06-01"))),
+        ("cqc_provider", "cqc/locations", "DATED-CQC", (("New Legal Name", "00000002", "2026-06-01"),)),
+        ("cqc_provider", "cqc/locations", "DATED-NHS", (
+            ("Old NHS Name", None, older_date), ("New NHS Name", None, "2026-06-01"))),
+        ("ods", "ods/etr", "DATED-NHS", (("New NHS Name", None, "2026-06-01"),)),
+    ):
+        facts.product, facts.edition = product, edition(stage_db, product)
+        rid = facts.record(ns, code)
+        for label, company, updated in versions:
+            facts.locator = f"{code}:{label}"
+            facts.observe(rid, ns, dict(code=code, provider_name=label, company_number=company, updated=updated),
+                          "code", "organisation", "embedded_endpoint")
+    facts.w.flush()
+    resolve(stage_db)
+    mapping = {(ns, code): org for ns, code, org in stage_db.execute("""select r.record_namespace,
+        r.native_identifier,m.organisation_id from organisation_record m join source_record r using(source_record_id)
+        where starts_with(r.native_identifier,'DATED-')""").fetchall()}
+    assert (mapping["ciw_provider", "DATED-PROVIDER"] == mapping["cqc_provider", "DATED-CQC"]) is conforms
+    assert (mapping["cqc_provider", "DATED-NHS"] == mapping["ods", "DATED-NHS"]) is conforms
+    project(stage_db, DATE, {"requests": []})
+    interfaces(stage_db, "dated-orgs")
+    validate(stage_db)
+    verify_terms(stage_db)
+    assert bool(stage_db.execute("select 1 from entity_alias where alias_text='Old Legal Name'").fetchall()) is not conforms
+    assert bool(stage_db.execute("""select 1 from entity_identifier where identifier_system='uk_companies_house'
+        and identifier_value='00000001'""").fetchall()) is not conforms
+    assert bool(stage_db.execute("""select 1 from reference_term where term_text='Old Legal Name'
+        and current_eligible""").fetchall()) is not conforms
+    assert stage_db.execute("select count(*) from source_name where name_text='Old Legal Name'").fetchall() == [(1,)]
+    assert stage_db.execute("select count(*) from source_identifier where identifier_value='00000001'").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize("undated", ["SLOT-NEW", "SLOT-OTHER", ""])
+def test_single_provider_slot_supersedes_older_dates_even_with_undated_sibling(stage_db, undated):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "ods/ets"
+    facts.edition = edition(stage_db, facts.product)
+    for updated, operator in (("2026-01-01", "SLOT-OLD"), ("2026-06-01", "SLOT-NEW"), (None, undated)):
+        facts.locator = str(updated)
+        facts.consume(dict(code="SLOT-SITE", name="Slot test site", status="ACTIVE", updated=updated, operator=operator),
+                      "code", "ods", "site", "ods")
+    facts.w.flush()
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)
+    conflict = undated != "SLOT-NEW"
+    assert stage_db.execute("""select p.supported,p.conflict from provider_slots p join source_record r using(source_record_id)
+        where r.native_identifier='SLOT-SITE' order by p.source_updated_date nulls last""").fetchall() == [
+        (False, conflict), (True, conflict), (True, conflict)]
+    eligible = stage_db.execute("""select t.native_identifier,l.current_eligible from entity_location l
+        join source_relationship a using(assertion_id) join source_record s on s.source_record_id=a.subject_record_id
+        join source_record t on t.source_record_id=a.target_record_id where s.native_identifier='SLOT-SITE'
+        order by t.native_identifier""").fetchall()
+    assert ("SLOT-OLD", False) in eligible
+    assert ("SLOT-NEW", not conflict) in eligible
+    assert not conflict or not any(current for _, current in eligible)
+
+
+@pytest.mark.parametrize("undated", ["New provider", "Conflicting provider", ""])
+def test_provider_field_history_uses_same_mixed_date_selection(stage_db, undated):
+    from ingest.v2.changes import field_trails
+
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "rqia/services"
+    facts.edition = edition(stage_db, facts.product)
+    def observe(label, updated):
+        facts.locator = f"{label}:{updated}"
+        facts.consume(dict(service_id="HISTORY-SITE", name="History test site", provider_name=label, updated=updated),
+                      "service_id", "rqia_service", "service", "rqia")
+    observe("Original provider", "2026-01-01")
+    facts.w.flush()
+    for table in ("source_attribute", "source_observation", "source_edition", "source_record", "source_relationship"):
+        stage_db.execute(f"create table old_{table} as select * from {table}")
+    observe("New provider", "2026-06-01")
+    observe(undated, None)
+    facts.w.flush()
+    resolve(stage_db)
+    stage_db.execute("create table old_organisation_record as select * from organisation_record")
+    writer = Writer(stage_db)
+    details, replaced = field_trails(stage_db, writer, "before", "after")
+    writer.flush()
+    assert len(details) == (1 if undated == "New provider" else 0)
+    if details:
+        change, = details.values()
+        assert len(change["claims"]) == len(change["assertions"]) == 2
+        assert len(replaced) == 2
+
+
+@pytest.mark.parametrize("rewrite", ["unrelated_row", "projection"])
+def test_keyword_order_survives_edition_rewrites(tmp_path, monkeypatch, rewrite):
+    from ingest.v2 import facts as facts_module
+
+    raw = tmp_path / "raw"
+    shutil.copytree(ROOT / "dbt/fixtures", raw)
+    def snapshot(name):
+        work = tmp_path / name
+        work.mkdir()
+        with connect(work / "catalogue.duckdb") as db:
+            stage(db, raw, work, DATE)
+            resolve(db)
+            project(db, DATE, {"requests": []})
+            interfaces(db, name)
+            strings = dict(db.execute("select location_group_id,match_string from location_group_export").fetchall())
+            claims = set(db.execute("""select source_name_id from source_name join source_observation using(source_observation_id)
+                join source_edition using(source_edition_id) where source_product_id='cqc/locations'""").fetchall())
+            return strings, claims
+    before, old_claims = snapshot("before")
+    if rewrite == "projection":
+        monkeypatch.setattr(facts_module, "PROJECTION_VERSION", "public-fields-test")
+    else:
+        path = raw / "cqc/locations.csv"
+        path.write_text(path.read_text(encoding="utf-8").replace("Example Nursing Home", "Other Nursing Home"), encoding="utf-8")
+    after, new_claims = snapshot("after")
+    assert old_claims.isdisjoint(new_claims)
+    compared = 0
+    for group in before.keys() & after.keys():
+        if sorted(before[group].split()) == sorted(after[group].split()):
+            assert before[group] == after[group]
+            compared += 1
+    assert compared > 0
+
+
+def test_secondary_postcodes_ignore_blank_lines_and_keep_native_ordinals(stage_db):
+    facts = Facts(Writer(stage_db), DATE)
+    facts.product = "ciw/services"
+    facts.edition = edition(stage_db, facts.product)
+    facts.locator = "secondary-postcodes"
+    rid = facts.record("ciw_service", "BLANK-POSTCODES")
+    facts.observe(rid, "ciw_service", dict(service_urn="BLANK-POSTCODES", name="Secondary postcode site",
+                  other_service_postcodes="CF10 1AA\n\n  \nCF10 2BB"), "service_urn", "service")
+    facts.w.flush()
+    assert stage_db.execute("""select ordinal,postcode from source_address a join source_observation o using(source_observation_id)
+        where o.source_record_id=? order by ordinal""", [rid]).fetchall() == [(0, "CF10 1AA"), (3, "CF10 2BB")]
+    stage_db.execute("""update source_address set postcode_lookup_rule='nspl-1',
+        postcode_lookup_source_edition_id=(select source_edition_id from source_edition where source_product_id='ons/postcodes'),
+        postcode_lookup_outcome='unmatched' where postcode_lookup_outcome='not_attempted' and postcode_compact is not null""")
+    stage_db.execute("""update source_address a set postcode_lookup_outcome=
+        case when p.terminated::boolean then 'terminated' else 'current' end
+        from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
+    resolve(stage_db)
+    project(stage_db, DATE, {"requests": []})
+    validate(stage_db)

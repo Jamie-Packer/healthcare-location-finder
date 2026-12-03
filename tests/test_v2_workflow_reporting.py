@@ -22,22 +22,25 @@ def javascript(source):
     return json.loads(subprocess.run([NODE, "-"], input=source, text=True, capture_output=True, check=True).stdout)
 
 
-@pytest.mark.parametrize("env,action,expected,body_text", [
-    ({"BUILD_RESULT": "failure", "FAILURE_DETAIL": "Required products unavailable: ods/ets"}, "", ["comment"], "ods/ets"),
-    ({"BUILD_RESULT": "success", "PROMOTE_RESULT": "failure", "FAILURE_DETAIL": "HTTPError HTTP 403"}, "prepared", ["comment"], "HTTP 403"),
-    ({"BUILD_RESULT": "success", "REVIEW_REQUIRED": "true"}, "prepared", ["comment", "failed"], "manual forward promotion"),
-    ({"BUILD_RESULT": "success", "PROMOTE_RESULT": "success", "DEGRADED": "true", "REASONS": "ods/ets: cached"}, "prepared", ["comment", "failed"], "ods/ets: cached"),
-    ({"BUILD_RESULT": "success"}, "skip", ["comment", "close"], "Closing"),
-    ({"BUILD_RESULT": "success"}, "prepared", [], ""),
+@pytest.mark.parametrize("event,env,action,expected,body_text", [
+    ("schedule", {"BUILD_RESULT": "failure", "FAILURE_DETAIL": "Required products unavailable: ods/ets"}, "", ["comment"], "ods/ets"),
+    ("schedule", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "failure", "FAILURE_DETAIL": "HTTPError HTTP 403"}, "prepared", ["comment"], "HTTP 403"),
+    ("schedule", {"BUILD_RESULT": "success", "REVIEW_REQUIRED": "true"}, "prepared", ["comment", "failed"], "manual forward promotion"),
+    ("schedule", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success", "DEGRADED": "true", "REASONS": "ods/ets: cached"}, "prepared", ["comment", "failed"], "ods/ets: cached"),
+    ("schedule", {"BUILD_RESULT": "success"}, "skip", ["comment", "close"], "Closing"),
+    ("workflow_dispatch", {"BUILD_RESULT": "success"}, "prepared", [], ""),
+    ("workflow_dispatch", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success"}, "prepared", [], ""),
+    ("schedule", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success"}, "prepared", ["comment", "close"], "Closing"),
+    ("workflow_dispatch", {"REVIEWED_RESULT": "success"}, "", ["comment", "close"], "Closing"),
 ])
-def test_refresh_issue_reports_cause_and_manual_review(env, action, expected, body_text):
+def test_refresh_issue_reports_cause_and_manual_review(event, env, action, expected, body_text):
     script = workflow("refresh.yml")["jobs"]["report"]["steps"][0]["with"]["script"]
     script = script.replace("${{ needs.build.outputs.action }}", action)
     values = {"BUILD_RESULT": "skipped", "PROMOTE_RESULT": "skipped", "REVIEWED_RESULT": "skipped", **env}
     result = javascript("""
         const calls = [], bodies = [];
         const process = {env: ENV};
-        const context = {repo: {owner: 'example', repo: 'reference'}, serverUrl: 'https://example.invalid', runId: 1};
+        const context = {eventName: EVENT, repo: {owner: 'example', repo: 'reference'}, serverUrl: 'https://example.invalid', runId: 1};
         const github = {rest: {issues: {
             listForRepo: async () => ({data: [{number: 1, title: 'Reference v2 refresh needs attention'}]}),
             createComment: async ({body}) => {calls.push('comment'); bodies.push(body);},
@@ -48,7 +51,7 @@ def test_refresh_issue_reports_cause_and_manual_review(env, action, expected, bo
         (async () => { SCRIPT
             console.log(JSON.stringify({calls, bodies}));
         })();
-    """.replace("ENV", json.dumps(values)).replace("SCRIPT", script))
+    """.replace("ENV", json.dumps(values)).replace("EVENT", json.dumps(event)).replace("SCRIPT", script))
     assert result["calls"] == expected
     if body_text:
         assert any(body_text in body for body in result["bodies"])

@@ -188,7 +188,7 @@ jobs:
               else await github.rest.issues.create({...context.repo, title, body});
               if (reviewRequired) core.setFailed('Manual review required before publication');
               if (degraded) core.setFailed('Degraded reference coverage: ' + process.env.REASONS);
-            } else if (existing && (process.env.PROMOTE_RESULT === 'success' || process.env.REVIEWED_RESULT === 'success' || '${{ needs.build.outputs.action }}' === 'skip')) {
+            } else if (existing && ((context.eventName === 'schedule' && process.env.PROMOTE_RESULT === 'success') || process.env.REVIEWED_RESULT === 'success' || '${{ needs.build.outputs.action }}' === 'skip')) {
               await github.rest.issues.createComment({...context.repo, issue_number: existing.number,
                 body: 'A later reference operation completed without error or degraded coverage. Closing.'});
               await github.rest.issues.update({...context.repo, issue_number: existing.number, state: 'closed'});

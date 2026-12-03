@@ -165,6 +165,8 @@ class Facts:
             address_field = field("address_1")
         address_claims = [(address_field,role,0,*addr.values())] if any(addr.values()) else []
         for ordinal, secondary in enumerate((row.get("other_service_postcodes") or "").splitlines()):
+            if not text(secondary):
+                continue
             address_claims.append((field("other_service_postcodes"),"other_service_location",ordinal,
                                    None,None,None,None,secondary,None,None,None))
         retained = ATTRIBUTES | DATE_FIELDS.keys() | {"operator_legal_start","operator_legal_end","health_board_code"}

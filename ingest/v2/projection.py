@@ -146,9 +146,9 @@ def project(db, evaluation, ledger, sources=()):
         display_name, location_group_id,display_name search_text,1 location_group_count from location_group""")
     db.execute("""create table owners as select 'location:'||location_group_id eid,l.source_record_id rid,
         selected_observation_id oid,'member_record' as scope from location_record l union all
-        select 'org:'||organisation_id,r.source_record_id,o.source_observation_id,'entity' from organisation_record r
-        join source_observation o using(source_record_id) join search_entity e using(organisation_id)
-        where o.record_kind='organisation' and o.record_state='active'""")
+        select distinct 'org:'||organisation_id,r.source_record_id,o.oid,'entity' from organisation_record r
+        join organisation_observations o on o.rid=r.source_record_id join search_entity e using(organisation_id)
+        where o.state='active'""")
     db.execute("""insert into entity_alias select k('ea1',eid,scope,n.source_name_id,n.name_text),eid,n.name_text,
         n.name_normalised,scope,rid,n.source_name_id,coalesce(n.source_name_id=o.preferred_source_name_id,false),null
         from owners join source_name n on oid=n.source_observation_id left join organisation o on eid='org:'||o.organisation_id""")

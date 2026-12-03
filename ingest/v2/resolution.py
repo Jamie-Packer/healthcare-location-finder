@@ -53,9 +53,9 @@ def organisations(db,w,enable_address):
     org = {r["rid"]:r for r in rows(db,"select * from organisation_profiles")}
     legal = defaultdict(lambda:defaultdict(set))
     evidence = defaultdict(list)
-    for r in rows(db,"""select distinct o.source_record_id rid,i.identifier_canonical code,i.source_identifier_id claim
-          from source_identifier i join source_observation o using(source_observation_id)
-          where o.record_state='active' and i.identifier_system='uk_companies_house'
+    for r in rows(db,"""select distinct o.rid,i.identifier_canonical code,i.source_identifier_id claim
+          from source_identifier i join organisation_observations o on o.oid=i.source_observation_id
+          where o.state='active' and i.identifier_system='uk_companies_house'
           and i.identifier_canonical is not null"""):
         legal[r["rid"]][r["code"]].add(r["claim"])
         evidence[r["code"]].append((r["rid"],r["claim"]))
@@ -83,7 +83,7 @@ def organisations(db,w,enable_address):
             edges[level].append((a,b,reason,claims))
     publics={r["code"]:r for r in org.values() if r["product"] in ("ods/etr","ods/wlhb","ods/niorg") and r["state"]=="active"}
     current_names={r["rid"]:r["names"] for r in rows(db,"""select rid,count(distinct norm) as names
-          from profiles where kind='organisation' and state='active' group by rid""")}
+          from organisation_observations where state='active' group by rid""")}
     native_claims={oid:claim for oid,claim in db.execute("""select source_observation_id,min(source_identifier_id)
         from source_identifier where identifier_role='native_id' group by 1""").fetchall()}
     for r in org.values():

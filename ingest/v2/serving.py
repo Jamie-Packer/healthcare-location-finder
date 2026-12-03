@@ -159,8 +159,10 @@ def interfaces(db, build):
         {display("e.display_name","e.entity_type='country'")} country_names,
         {display("e.entity_type||': '||e.display_name||' ('||l.geography_basis||')'","true")} geographies
         from entity_location l join search_entity e using(entity_id) where l.current_eligible and l.association_type='geography'
-        group by 1), keywords as (select location_group_id,string_agg(value_text,' ' order by rid,claim,value_text) match_string
-        from (select location_group_id,value_text,min(source_record_id) rid,min(evidence_id) claim from components group by 1,2)
+        group by 1), keywords as (select location_group_id,string_agg(value_text,' ' order by component_order,value_text) match_string
+        from (select location_group_id,value_text,
+            min(row(source_record_id,evidence_table,native_label,relation_kind)) component_order
+            from components group by 1,2)
         group by 1), units as (select location_group_id,count(distinct unit_anchor_record_id) identifier_unit_count
         from location_record group by 1) select {bid} reference_build_id,g.location_group_id,g.display_name,
         nullif(concat_ws(', ',a.address_line_1,a.address_line_2,a.address_line_3),'') display_address,a.town display_town,

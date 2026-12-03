@@ -9,7 +9,7 @@ import zipfile
 from ingest.download import sha256_file
 from .errors import PipelineError
 from .identity import canonical, identifier, key, normalise
-from .eligibility import SLOTS
+from .eligibility import CURRENT_SLOTS
 from .schema import TABLES, fingerprint
 from .storage import Writer, literal, rows
 
@@ -73,14 +73,11 @@ def membership(db, prefix, kind):
 
 def field_trails(db,w,before,build):
     def current(prefix):
-        raw = SLOTS
+        raw = CURRENT_SLOTS
         for table in ("source_attribute","source_observation","source_edition"):
             raw=raw.replace(f" {table} ",f" {prefix}{table} ")
         return {r["source_field_key"]:r for r in rows(db,f"""
-            with candidates as (select *, case when count(*) filter(where source_updated_date is null)
-                over(partition by source_field_key)=0 then max(source_updated_date) over(partition by source_field_key)
-                end latest from ({raw}) where record_state='active'),
-            usable as (select * from candidates where latest is null or source_updated_date=latest),
+            with usable as (select * from ({raw}) where supported),
             supported as (
                 select source_field_key,min(source_record_id) as owner,min(value_text) as value,
                     list(distinct source_attribute_id order by source_attribute_id) claim_ids

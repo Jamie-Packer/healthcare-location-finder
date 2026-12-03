@@ -5,8 +5,8 @@ from .storage import literal
 POLICY = "relationship-current-1"
 
 # A declared single-valued slot can supersede a prior value or become blank.
-# Timestamp order is meaningful only when every remaining comparable
-# observation has a publisher-supplied update or effective date.
+# Strictly older dated values yield to the latest comparable date. Undated
+# siblings remain supported and can still conflict with that latest value.
 SLOTS = """
     select a.source_attribute_id, a.source_field, a.value_text, a.value_presence,
            o.source_record_id, o.source_observation_id, o.record_state,
@@ -16,22 +16,21 @@ SLOTS = """
     join source_edition e using(source_edition_id) where a.attribute_key='provider_field'
 """
 
+CURRENT_SLOTS = f"""
+    select *, source_updated_date is null or source_updated_date=latest as supported
+    from (select *, max(source_updated_date) over(partition by source_field_key) as latest
+          from ({SLOTS}) supplied where record_state='active') comparable
+"""
+
 
 def linked_assertions(db, evaluation):
     day = "date " + literal(evaluation)
     db.execute(f"""create table provider_slots as
-        with supplied as ({SLOTS}), comparable as (
-            select *, case when count(*) filter(where source_updated_date is null)
-                 over (partition by source_field_key)=0
-                 then max(source_updated_date) over(partition by source_field_key) end latest
-            from supplied where record_state='active'
-        )
-        select *, latest is null or source_updated_date=latest as supported,
-        count(distinct value_text) filter(where latest is null or source_updated_date=latest)
+        select *, count(distinct value_text) filter(where supported)
             over (partition by source_field_key)
-        + max(case when value_presence='supplied_blank' and (latest is null or source_updated_date=latest)
+        + max(case when value_presence='supplied_blank' and supported
                    then 1 else 0 end) over(partition by source_field_key) > 1 as conflict
-        from comparable""")
+        from ({CURRENT_SLOTS}) comparable""")
     db.execute("""create table incompatible_instances as select assertion_comparison_key
         from source_relationship where assertion_comparison_scheme='native-instance-1'
         group by assertion_comparison_key having count(distinct row(subject_record_id,target_record_id,native_relation_code))>1""")
