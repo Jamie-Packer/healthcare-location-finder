@@ -172,7 +172,7 @@ class Facts:
                   "date" if k in DATE_FIELDS or k in ("operator_legal_start","operator_legal_end","checked_on") else
                   "integer" if k=="max_approved_places" else "text",row[k])
                  for k in row if k in retained]
-        blank_fields = {*ADDRESSES,primary,"alternative","brand_name","known_as","company_number","charity_number"}
+        blank_fields = {*ADDRESSES,"address_4",primary,"alternative","brand_name","known_as","company_number","charity_number"}
         attrs.extend((field(k),k+"_blank",0,"text",row[k]) for k in row if k in blank_fields and not text(row[k]))
         # Keep existing slot ordinals after removing the redundant raw copies.
         attrs.extend((field(k),"provider_field",int(k in retained or k in ("operator","commissioner")),"reference",value)

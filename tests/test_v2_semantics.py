@@ -1104,6 +1104,9 @@ def test_phs_fourth_address_line_keeps_native_provenance(stage_db):
     facts.locator = "phs-fourth-line"
     facts.consume(dict(hospital_code="H-PROVENANCE", name="Provenance hospital", address_1="1 Example Road",
                        address_4="Example Town", postcode="EH1 2NG"), "hospital_code", "phs_hospital", "site", "phs")
+    facts.locator = "phs-blank-fourth-line"
+    facts.consume(dict(hospital_code="H-BLANK-LINE4", name="Blank fourth line hospital", address_1="2 Example Road",
+                       address_4="", postcode="EH1 2NG"), "hospital_code", "phs_hospital", "site", "phs")
     facts.w.flush()
     assert stage_db.execute("""select a.source_field,a.town from source_address a
         join source_observation o using(source_observation_id) join source_record r using(source_record_id)
@@ -1111,3 +1114,7 @@ def test_phs_fourth_address_line_keeps_native_provenance(stage_db):
     assert stage_db.execute("""select count(*) from source_attribute a join source_observation o using(source_observation_id)
         join source_edition e using(source_edition_id) where e.source_product_id like 'phs/%'
         and a.attribute_key='town_blank'""").fetchone()[0] == 0
+    assert stage_db.execute("""select a.source_field,a.attribute_key,a.value_presence from source_attribute a
+        join source_observation o using(source_observation_id) join source_record r using(source_record_id)
+        where r.canonical_identifier='H-BLANK-LINE4' and a.attribute_key='address_4_blank'""").fetchall() == [
+        ("AddressLine4", "address_4_blank", "supplied_blank")]
