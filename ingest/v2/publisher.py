@@ -19,7 +19,7 @@ from .resolution import resolve
 from .schema import RECIPES, fingerprint
 from .serving import interfaces
 from .stage import connect, stage
-from .operations import degradation, maintained_review
+from .operations import degradation, maintained_review, enrichment_state
 from .quality import evidence_metrics, check_regression
 from .relational import validate_relations
 
@@ -54,8 +54,7 @@ def metadata(work,build,now,enable_address,scope,ledger,checked=False):
                 current_relationship_policy_version=rules["relationships"],sources=coverage,
                 data_scope=scope,required_core_complete=core, acquisition_mode="checked" if checked else "pinned",
                 optional_coverage_state="omitted" if any(r["state"]=="omitted" for r in coverage) else "included",
-                enrichment_state="complete" if ledger["requests"] and all(
-                    r["freshness_state"] in ("fresh","cached_usable") for r in ledger["requests"]) else "degraded",
+                enrichment_state=enrichment_state(ledger),
                 freshness_policy=freshness_policy())
 
 

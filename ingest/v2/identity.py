@@ -41,11 +41,24 @@ def postcode(value):
     return compact if POSTCODE.fullmatch(compact) else None
 
 
+def has_role(value, role):
+    """ODS exports a pipe-delimited set of native roles, not substrings."""
+    return role.upper() in {token.strip().upper() for token in (value or "").split("|")}
+
+
+# Persist the shared predicate in the staging database so standalone dbt clients
+# use the same rule as publisher selection, detail and verification.
+SITE_IN_SCOPE_SQL = """not (product in ('ods/ets','ods/ephpsite') and
+    list_contains(list_transform(string_split(coalesce(roles,''),'|'), lambda token: upper(trim(token))), 'RO31'))"""
+
+
 # Companies House directory products list, Annex 2 of the registrar's fees determination.
 COMPANY_PREFIXES = frozenset("AC CE CS ES FC GE GN GS IC IP LP NA NC NF NI NL NO NP NR NV NZ OC R0 RC RS SA SC SE SF SG SI SL SO SP SR SZ ZC".split())
 
 
 def identifier(system, value):
+    if value is None:
+        return None
     clean = value.strip().upper()
     if system == "uk_companies_house":
         if re.fullmatch("[0-9]{1,8}", clean) and int(clean):

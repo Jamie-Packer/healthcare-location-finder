@@ -6,7 +6,7 @@ import duckdb
 
 from ingest.download import sha256_file
 from . import schema
-from .identity import calendar, key, normalise
+from .identity import calendar, key, normalise, SITE_IN_SCOPE_SQL, identifier, postcode
 from .products import LOOKUPS, LOOKUP_FIELDS, LOOKUP_VERSION, PRODUCTS, projection_path
 from .facts import Facts
 from .storage import Writer, literal
@@ -19,6 +19,9 @@ def connect(path):
     db.execute("set memory_limit='3GB'")
     db.create_function("k", key, return_type="VARCHAR", null_handling="special")
     db.create_function("norm", normalise, ["VARCHAR"], "VARCHAR", null_handling="special")
+    db.execute(f"create or replace macro site_in_scope(product, roles) as ({SITE_IN_SCOPE_SQL})")
+    db.create_function("canonical_identifier", identifier, ["VARCHAR", "VARCHAR"], "VARCHAR", null_handling="special")
+    db.create_function("postcode_norm", postcode, ["VARCHAR"], "VARCHAR", null_handling="special")
     return db
 
 

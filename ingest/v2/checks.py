@@ -29,7 +29,7 @@ CHECKS = {
         join source_edition using(source_edition_id)
         where record_kind in ('site','service','practice','service_base') and record_state='active'
         and source_product_id not like 'ord/%'
-        and coalesce(native_class_code,'') not like '%RO31%'), actual as (select source_record_id,count(*) n
+        and site_in_scope(source_product_id,native_class_code)), actual as (select source_record_id,count(*) n
         from location_record group by 1) select 1 from eligible full join actual using(source_record_id)
         where n is distinct from 1 or eligible.source_record_id is null""",
     "one organisation mapping": """with eligible as (select source_record_id from source_observation where record_kind='organisation'

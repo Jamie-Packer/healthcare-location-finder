@@ -19,6 +19,7 @@ from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, S
 from .stage import connect
 from .storage import literal
 from .serving_checks import verify_interfaces
+from .eligibility import current_organisations
 
 def write_json(path,value):
     path.write_text(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False)+"\n",encoding="utf-8",newline="\n")
@@ -202,5 +203,6 @@ def verify(directory):
                 source_edition_id=? and source_product_id=? and content_sha256=?""",
                 [r["source_edition_id"],r["product_id"]+"/"+r["canonical_identifier"],r["response_sha256"]]).fetchone():
                 raise PipelineError("Acquisition ledger refers to a different source edition")
+        current_organisations(db, acquisition)
         verify_interfaces(db, directory, m["build_id"])
     return m

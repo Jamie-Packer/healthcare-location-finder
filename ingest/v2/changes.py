@@ -274,9 +274,24 @@ def semantic_delta(db,previous):
 
 def compare(db,build,previous=None,v1=None):
     report=dict(schema_version="1.0.0",comparison_kind="first_v2",identity_change_details={},
-                v1_migration=migration(db,v1))
+                v1_migration=migration(db,v1),
+                semantic_input_profiles={"match-input-1":"current_eligible_only",
+                                         "historical_reuse":"compare_selected_terms_or_full_build"})
     report["native_instance_conflicts"]=[k for k, in db.execute(
         "select assertion_comparison_key from incompatible_instances order by 1").fetchall()]
+    def conflict_details(keys, old=None):
+        details = {}
+        snapshots = [("current", "", build)]
+        if old:
+            snapshots.append(("previous", "old_", old))
+        for marker in keys:
+            details[marker] = {}
+            for label, prefix, bid in snapshots:
+                details[marker][label] = [dict(row, build_id=bid) for row in rows(db,f"""select assertion_id,
+                    subject_record_id,target_record_id,native_relation_code,target_role_code,assertion_state
+                    from {prefix}source_relationship where assertion_comparison_key={literal(marker)} order by assertion_id""")]
+        return details
+    report["native_instance_conflict_details"] = conflict_details(report["native_instance_conflicts"])
     if previous is None:
         return report
     if not (previous/"manifest.json").is_file():
@@ -295,6 +310,13 @@ def compare(db,build,previous=None,v1=None):
             db.execute(f"create view old_{table} as select * from read_parquet({literal(path)})")
     old=m["build_id"]
     report.update(comparison_kind="adjacent_v2",previous_build_id=old)
+    reused = [r[0] for r in db.execute("""select distinct a.assertion_comparison_key
+        from source_relationship a join old_source_relationship b using(assertion_comparison_key)
+        where a.assertion_comparison_scheme='native-instance-1' and
+        row(a.subject_record_id,a.target_record_id,a.native_relation_code,a.target_role_code) is distinct from
+        row(b.subject_record_id,b.target_record_id,b.native_relation_code,b.target_role_code)""").fetchall()]
+    report["native_instance_conflicts"] = sorted(set(report["native_instance_conflicts"]) | set(reused))
+    report["native_instance_conflict_details"] = conflict_details(report["native_instance_conflicts"], old)
     w=Writer(db)
     report["identity_change_details"]=structural(db,w,old,build)
     report["semantic_inputs"]=semantic_delta(db,previous)

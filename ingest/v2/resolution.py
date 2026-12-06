@@ -60,14 +60,39 @@ def organisations(db,w,enable_address):
         legal[r["rid"]][r["code"]].add(r["claim"])
         evidence[r["code"]].append((r["rid"],r["claim"]))
     crosswalk_grain = set()
+    observed_grains = defaultdict(set)
+    grain_observations = defaultdict(set)
 
-    def grain(r, *, infer_from_registration=True):
+    def declared_grain(r):
         role = normalise(r["provider_ownership"] or r["native_class_label"])
-        if (r["rid"] in crosswalk_grain or r["product"] in ("ods/etr","ods/wlhb","ods/niorg")
-                or role in ("NHS BODY","LOCAL HEALTH BOARD")):
+        if r["product"] in ("ods/etr", "ods/wlhb", "ods/niorg") or role in ("NHS BODY", "LOCAL HEALTH BOARD"):
             return "public_nhs"
         if role == "LOCAL AUTHORITY":
             return "statutory_other"
+        return "unknown"
+
+    for r in rows(db,"""select distinct p.rid,p.oid,p.product,p.native_class_label,a.value_text provider_ownership
+        from organisation_observations p left join source_attribute a on a.source_observation_id=p.oid
+        and a.attribute_key='provider_ownership' where p.state='active'"""):
+        value = declared_grain(r)
+        if value != "unknown":
+            observed_grains[r["rid"]].add(value)
+            grain_observations[r["rid"]].add(r["oid"])
+
+    def grain_evidence(rid, side):
+        return [(side,"conflicting_claim","source_observation",oid) for oid in sorted(grain_observations[rid])]
+
+    def grain(r, *, infer_from_registration=True):
+        known = observed_grains[r["rid"]]
+        if len(known) > 1:
+            return "unknown"
+        if r["rid"] in crosswalk_grain:
+            return "public_nhs"
+        if known:
+            return next(iter(known))
+        declared = declared_grain(r)
+        if declared != "unknown":
+            return declared
         if infer_from_registration and legal[r["rid"]]:
             return "legal_provider"
         if r["product"] == "ods/ephp":
@@ -95,7 +120,10 @@ def organisations(db,w,enable_address):
             company_conflict = len(legal[r["rid"]].keys() | legal[p["rid"]].keys()) > 1
             claims.extend((s,"conflicting_claim" if company_conflict else "identity_claim","source_identifier",c)
                           for s,q in (("left",r),("right",p)) for ids in legal[q["rid"]].values() for c in ids)
-            compatible = grain(r, infer_from_registration=False) in ("public_nhs","unknown")
+            compatible = (len(observed_grains[r["rid"]]) <= 1
+                          and grain(r, infer_from_registration=False) in ("public_nhs","unknown"))
+            if not compatible:
+                claims.extend(grain_evidence(r["rid"], "left"))
             if (r["norm"] and r["norm"]==p["norm"] and current_names.get(r["rid"])==current_names.get(p["rid"])==1
                     and not company_conflict and compatible):
                 crosswalk_grain.add(r["rid"])
@@ -115,6 +143,7 @@ def organisations(db,w,enable_address):
             if grain(org[a]) == grain(org[b]) == "legal_provider":
                 propose(0,a,b,"qualified_identifier",claims)
             else:
+                claims.extend(grain_evidence(a, "left") + grain_evidence(b, "right"))
                 decision(w,"organisation_identity_link",a,b,None,"withheld","incompatible_grain",CONFLICT_RULE,claims)
     if enable_address:
         pairs=defaultdict(dict)
@@ -172,7 +201,8 @@ def organisations(db,w,enable_address):
             companies=set().union(*(legal[r].keys() for r in group))
             public={org[r]["code"] for r in group if org[r]["ns"]=="ods" and grain(org[r]) in ("public_nhs","statutory_other","operational_provider")}
             grains={grain(org[r]) for r in group} - {"unknown"}
-            components[proposed.root(group[0])]=(group, len(companies)>1 or len(public)>1 or len(grains)>1)
+            components[proposed.root(group[0])]=(group, len(companies)>1 or len(public)>1 or len(grains)>1
+                                               or any(len(observed_grains[r])>1 for r in group))
         for a,b,reason,claims in sorted(level,key=canonical):
             marker=(min(a,b),max(a,b),reason,canonical(claims))
             if marker in seen:
@@ -183,7 +213,8 @@ def organisations(db,w,enable_address):
                 claims = [*claims,
                           *(("component","component_member","source_record",r) for r in group),
                           *(("component","conflicting_claim","source_identifier",c)
-                            for r in group for ids in legal[r].values() for c in ids)]
+                            for r in group for ids in legal[r].values() for c in ids),
+                          *(claim for r in group for claim in grain_evidence(r, "component"))]
             rule=(CONFLICT_RULE if veto else LEGACY_NHS_RULE if reason=="legacy_validated_cross_reference"
                   else ORG_RULE if reason=="exact_name_address" else CONFLICT_RULE)
             decision(w,"organisation_identity_link",a,b,None,"withheld" if veto else "accepted",

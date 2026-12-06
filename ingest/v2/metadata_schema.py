@@ -8,6 +8,7 @@ from jsonschema.exceptions import ValidationError
 
 from ingest.channel import SHA256
 from .errors import PipelineError
+from .operations import enrichment_state
 from .bridge import AGE_DAYS, OUTCOMES, VERSION as BRIDGE_VERSION, instant
 
 VERSION = "1.0.0"
@@ -73,8 +74,10 @@ DIFF = {
                             {"if":{"properties":{"status":{"const":"unavailable"}}},"then":{"required":["reason"]}},
                         ]},
         "semantic_inputs":{"type":"object"},
+        "semantic_input_profiles":{"type":"object","additionalProperties":TEXT},
         "changed_claims":{"type":"object"},
         "native_instance_conflicts":{"type":"array","items":TEXT},
+        "native_instance_conflict_details":{"type":"object","additionalProperties":{"type":"object"}},
     },
     "allOf":[
         {"if":{"properties":{"comparison_kind":{"const":"adjacent_v2"}}},
@@ -99,6 +102,8 @@ def verify_json(acquisition,diff,manifest):
         raise PipelineError("Acquisition ledger inventory mismatch")
     if diff["comparison_kind"]!=manifest["comparison_kind"]:
         raise PipelineError("Comparison kind differs from manifest")
+    if manifest.get("enrichment_state") != enrichment_state(acquisition):
+        raise PipelineError("Enrichment state differs from usable lookup evidence")
     for row in requests:
         if row["last_success_at"]:
             success = instant(row["last_success_at"])

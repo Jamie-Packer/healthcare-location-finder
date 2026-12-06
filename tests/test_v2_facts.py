@@ -68,8 +68,8 @@ def test_unqualified_offices_are_suppressed_in_projection_and_rejected_from_old_
     projected = next(read_projection(path, product))[1]
     assert projected["code"] == "OFFICE-X" and projected["name"] == "Example provider"
     assert not {"address_1","address_2","address_3","town","postcode"} & projected.keys()
-    assert PROJECTION_VERSION == "public-fields-4"
-    assert not valid_prior(path, product, {"projection_version":"public-fields-3", "last_success_at":"2026-12-02T00:00:00Z"}, date(2026,12,2))
+    assert PROJECTION_VERSION == "public-fields-5"
+    assert not valid_prior(path, product, {"projection_version":"public-fields-4", "last_success_at":"2026-12-02T00:00:00Z"}, date(2026,12,2))
     path.write_text(json.dumps([1, sorted({**projected, "address_1":"1 Private Office"}.items())]) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid cached projection"):
         list(read_projection(path, product))

@@ -5,6 +5,11 @@ import os
 from pathlib import Path
 
 
+def enrichment_state(ledger):
+    usable = lambda row: row["source_edition_id"] and row["freshness_state"] in ("fresh", "cached_usable")
+    return "complete" if ledger["requests"] and all(map(usable, ledger["requests"])) else "degraded"
+
+
 def degradation(manifest, ledger, *, bridge_enabled=True):
     reasons = [f"{row['product']}: {row['state']}" for row in manifest["sources"]
                if row["state"] in ("cached", "omitted")]

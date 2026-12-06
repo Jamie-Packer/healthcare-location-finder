@@ -23,6 +23,23 @@ CURRENT_SLOTS = f"""
 """
 
 
+def current_organisations(db, ledger):
+    """Keep native active state separate from expiry of the fetched evidence."""
+    db.execute("create table stale_organisation_editions(edition varchar)")
+    stale = [(r["source_edition_id"],) for r in ledger["requests"]
+             if r["source_edition_id"] and r["freshness_state"] == "stale"]
+    if stale:
+        db.executemany("insert into stale_organisation_editions values (?)", stale)
+    db.execute("""create view current_organisations as
+        select distinct m.organisation_id from organisation_record m
+        join source_observation o using(source_record_id)
+        where o.record_kind='organisation' and o.record_state='active'
+          and not exists(select 1 from stale_organisation_editions s where s.edition=o.source_edition_id)
+        union select distinct e.organisation_id from organisation_record e
+        join source_relationship r on r.target_record_id=e.source_record_id
+        join entity_location l using(assertion_id) where l.current_eligible""")
+
+
 def linked_assertions(db, evaluation):
     day = "date " + literal(evaluation)
     db.execute(f"""create table provider_slots as
@@ -31,9 +48,23 @@ def linked_assertions(db, evaluation):
         + max(case when value_presence='supplied_blank' and supported
                    then 1 else 0 end) over(partition by source_field_key) > 1 as conflict
         from ({CURRENT_SLOTS}) comparable""")
-    db.execute("""create table incompatible_instances as select assertion_comparison_key
-        from source_relationship where assertion_comparison_scheme='native-instance-1'
-        group by assertion_comparison_key having count(distinct row(subject_record_id,target_record_id,native_relation_code))>1""")
+    db.execute("""create table incompatible_instances as
+        select assertion_comparison_key from source_relationship where assertion_comparison_scheme='native-instance-1'
+        group by assertion_comparison_key having
+            count(distinct row(subject_record_id,target_record_id,native_relation_code,target_role_code))>1
+        union
+        select distinct a.assertion_comparison_key from source_relationship a join source_relationship b
+          on a.assertion_comparison_key=b.assertion_comparison_key and a.source_edition_id=b.source_edition_id
+        where a.assertion_comparison_scheme='native-instance-1'
+          and a.assertion_state='active' and b.assertion_state='inactive'
+          and coalesce(case when a.operational_start_date is not null or a.operational_end_date is not null
+                           then a.operational_start_date else a.legal_start_date end,date '0001-01-01')
+              < coalesce(case when b.operational_start_date is not null or b.operational_end_date is not null
+                              then b.operational_end_date else b.legal_end_date end,date '9999-12-31')
+          and coalesce(case when b.operational_start_date is not null or b.operational_end_date is not null
+                           then b.operational_start_date else b.legal_start_date end,date '0001-01-01')
+              < coalesce(case when a.operational_start_date is not null or a.operational_end_date is not null
+                              then a.operational_end_date else a.legal_end_date end,date '9999-12-31')""")
     db.execute(f"""create table linked_assertions as
         with facts as (
             select distinct r.*,l.location_group_id gid,s.source_product_id product,

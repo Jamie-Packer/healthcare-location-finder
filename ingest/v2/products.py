@@ -7,14 +7,14 @@ from pathlib import Path
 from ingest.convert import CIW_COLUMNS, CIW_EXTENT_FIELDS, INSPECTORATE_COLUMNS, RQIA_FIELDS, RQIA_OPTIONAL_FIELDS, OUTPUT_FIELDS
 from ingest.cqc_spreadsheet import ACTIVE_COLUMNS, DEACTIVATED_COLUMNS
 from .errors import PipelineError
-from .identity import canonical, normalise
+from .identity import canonical, normalise, has_role
 
 SEEDS = Path(__file__).resolve().parents[2] / "dbt" / "seeds"
 ODS = {
     "etr": ("organisation", "England"), "ephp": ("organisation", "England"),
     "eother": ("organisation", "England"), "wlhb": ("organisation", "Wales"),
-    "niorg": ("organisation", "Northern Ireland"), "ets": ("site", "England"),
-    "ephpsite": ("site", "England"), "wlhbsite": ("site", "Wales"),
+    "niorg": ("organisation", "Northern Ireland"), "ets": ("site", None),
+    "ephpsite": ("site", None), "wlhbsite": ("site", "Wales"),
     "epraccur": ("practice", "Wales"), "npraccur": ("practice", "Northern Ireland"),
 }
 # Each row declares the native identity field, namespace, grain and national scope.
@@ -37,7 +37,7 @@ LOOKUP_FIELDS = {
     **{"ons/names/" + code: "code,name,ods_code" if code in ("ICB", "SICBL") else "code,name"
        for code in ("CTRY", "CTY", "RGN", "LAD", "ICB", "SICBL")},
 }
-PROJECTION_VERSION = "public-fields-4"
+PROJECTION_VERSION = "public-fields-5"
 LOOKUP_VERSION = "lookup-2"
 PROVIDER_FIELDS = {"provider_name","provider_type","provider_urn","provider_id","company_number",
                    "charity_number","provider_registered_on","provider_address_1","provider_address_2","provider_address_3",
@@ -52,8 +52,9 @@ ODS_FIELDS = {
 }
 ODS_EXTRA = {
     "ets": {"operator":14}, "ephpsite": {"operator":14},
-    "epraccur": {"commissioner":14, "operator_legal_start":15, "operator_legal_end":16, "operator":23, "primary_role":25},
-    "npraccur": {"high_level_geography":3, "alternative":4, "address_1":5, "address_2":6, "address_3":None},
+    "epraccur": {"commissioner":14, "operator_legal_start":15, "operator_legal_end":16, "operator":23,
+                  "allocation_subtype":13, "role":None, "prescribing_setting_roles":25},
+    "npraccur": {"high_level_geography":3},
 }
 
 
@@ -157,7 +158,7 @@ def read_product(root, product, *, require_evidence=False):
                 row = {name: values[index] for name, index in ods_fields(product).items()
                        if index is not None and index < len(values)}
                 if product == "ods/epraccur":
-                    if not row["code"].upper().startswith("W") or row.get("primary_role") != "RO76":
+                    if not row["code"].upper().startswith("W") or not has_role(row.get("prescribing_setting_roles"), "RO76"):
                         continue
                 yield i, row
         else:

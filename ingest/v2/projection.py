@@ -2,7 +2,7 @@
 
 from .products import PRODUCTS, properties
 from .storage import literal
-from .eligibility import linked_assertions
+from .eligibility import linked_assertions, current_organisations
 
 
 def project(db, evaluation, ledger, sources=()):
@@ -130,15 +130,23 @@ def project(db, evaluation, ledger, sources=()):
     db.execute(f"""insert into entity_location select distinct k('el2',eid,gid,typ,relation,rid,witness,rule),
         eid,gid,typ,relation,assertion,rid,address,edition,observation,witness,extent,rule,state,basis,
         state='current',date {literal(evaluation)},freshness,geo from routes""")
+    current_organisations(db, ledger)
+    db.execute("""create view usable_organisation_observations as select p.* from organisation_observations p
+        join source_observation o on o.source_observation_id=p.oid where p.state='active'
+        and not exists(select 1 from stale_organisation_editions s where s.edition=o.source_edition_id)""")
     db.execute("""insert into search_entity select eid,etype,min(label),null,null,min(code),min(issuer),null,
         coalesce(norm(min(label)),min(label)),count(distinct gid) filter(where state='current') from routes
         where etype not in ('organisation','location_group') group by eid,etype""")
     db.execute("""insert into search_entity by name select 'org:'||organisation_id entity_id,'organisation' entity_type,
-        organisation_name display_name,organisation_id,r.native_identifier code,
+        coalesce(chosen.label,case when o.organisation_id in (select organisation_id from current_organisations)
+            then r.record_namespace||': '||r.native_identifier end,o.organisation_name) display_name,o.organisation_id,r.native_identifier code,
         case when r.native_identifier is not null then r.record_namespace end code_system,
         organisation_kind entity_subtype,organisation_name search_text,
         (select count(distinct gid) from routes where eid='org:'||organisation_id and state='current') location_group_count
         from organisation o join source_record r on r.source_record_id=o.anchor_record_id
+        left join lateral (select p.label from organisation_record m join usable_organisation_observations p
+          on p.rid=m.source_record_id where m.organisation_id=o.organisation_id and p.nid is not null
+          order by p.nid=o.preferred_source_name_id desc,p.product like 'ord/%',p.product,p.label,p.oid limit 1) chosen on true
         where exists(select 1 from organisation_record m join source_observation p using(source_record_id)
           where m.organisation_id=o.organisation_id and p.record_kind='organisation' and p.record_state='active')
         or exists(select 1 from routes where eid='org:'||o.organisation_id)""")
@@ -147,7 +155,7 @@ def project(db, evaluation, ledger, sources=()):
     db.execute("""create table owners as select 'location:'||location_group_id eid,l.source_record_id rid,
         selected_observation_id oid,'member_record' as scope from location_record l union all
         select distinct 'org:'||organisation_id,r.source_record_id,o.oid,'entity' from organisation_record r
-        join organisation_observations o on o.rid=r.source_record_id join search_entity e using(organisation_id)
+        join usable_organisation_observations o on o.rid=r.source_record_id join search_entity e using(organisation_id)
         where o.state='active'""")
     db.execute("""insert into entity_alias select k('ea1',eid,scope,n.source_name_id,n.name_text),eid,n.name_text,
         n.name_normalised,scope,rid,n.source_name_id,coalesce(n.source_name_id=o.preferred_source_name_id,false),null

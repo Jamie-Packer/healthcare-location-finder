@@ -14,6 +14,9 @@ def evidence_metrics(db, prefix=""):
         "postcode_filled": f"""select o.product, count(distinct o.oid) from ({observations}) o
             join {prefix}source_address a on a.source_observation_id=o.oid
             where a.postcode_compact is not null group by 1""",
+        "address_filled": f"""select o.product, count(distinct o.oid) from ({observations}) o
+            join {prefix}source_address a on a.source_observation_id=o.oid
+            where a.address_line_1 is not null group by 1""",
         "registration_start_filled": f"select product,count(*) from ({observations}) where registration_start_date is not null group by 1",
         "registration_end_filled": f"select product,count(*) from ({observations}) where registration_end_date is not null group by 1",
         "locations": f"""select o.product,count(*) from {prefix}location_record l
@@ -61,7 +64,7 @@ def check_regression(current, previous, overrides, omitted=()):
             if not within_band(new, old, 0.25, 40):
                 violations.append(f"{product} {metric}: {old} -> {new}")
         old_rows, new_rows = before.get("observations", 0), after.get("observations", 0)
-        for metric in ("postcode_filled", "registration_start_filled", "registration_end_filled", "site_crossrefs"):
+        for metric in ("postcode_filled", "address_filled", "registration_start_filled", "registration_end_filled", "site_crossrefs"):
             if old_rows >= 40 and new_rows >= 40:
                 old_rate, new_rate = before.get(metric, 0) / old_rows, after.get(metric, 0) / new_rows
                 # Compare integer ratios so an exact ten-point change stays

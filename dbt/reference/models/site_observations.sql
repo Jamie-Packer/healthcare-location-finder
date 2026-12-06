@@ -3,7 +3,7 @@ with current_candidates as (
     from {{ ref('profiles') }}
     where state = 'active'
       and kind in ('site','service','practice','service_base')
-      and coalesce(native_class_code,'') not like '%RO31%'
+      and site_in_scope(product, native_class_code)
       and product not like 'ord/%'
       and (address_role is null or address_role in ('service_location','service_base'))
 ), ranked as (

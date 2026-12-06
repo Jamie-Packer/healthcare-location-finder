@@ -29,6 +29,13 @@ def repeated_current_name(name):
         and coalesce(chosen.name_normalised,chosen.name_text)=coalesce({name}.name_normalised,{name}.name_text))"""
 
 
+def keyword_sql():
+    stop = ",".join(literal(x) for x in STOPWORDS)
+    return f"""case when detail_kind='identifier' then identifier_system||':'||value_text
+        when starts_with(native_label,'postcode:') then value_text else
+        array_to_string(list_filter(string_split(norm(value_text),' '),lambda v: v not in ({stop})),' ') end"""
+
+
 def interfaces(db, build):
     bid=literal(build)
     db.execute("""create view term_paths as
@@ -42,6 +49,7 @@ def interfaces(db, build):
         null::varchar identifier_system,'name-norm-1' normalisation_version,a.derivation_rule,true current_eligible,
         false is_historical,to_json([n.source_field,coalesce(n.name_kind,a.derivation_rule)])::varchar semantic_role
         from entity_alias a join search_entity e using(entity_id) left join source_name n using(source_name_id)
+        where e.organisation_id is null or e.organisation_id in (select organisation_id from current_organisations)
         union all
         select 'identifier',case when i.identifier_scope='member_record' then 'member_record'
             when e.organisation_id is not null then 'organisation_only' when e.entity_type='postcode' then 'postcode' else 'geography' end,
@@ -51,6 +59,7 @@ def interfaces(db, build):
         case when n.source_identifier_id is null then i.identifier_value else n.identifier_canonical end,
         i.identifier_system,'issuer-1',i.derivation_rule,true,false,to_json([n.source_field,coalesce(n.identifier_role,i.derivation_rule)])
         from entity_identifier i join search_entity e using(entity_id) left join source_identifier n using(source_identifier_id)
+        where e.organisation_id is null or e.organisation_id in (select organisation_id from current_organisations)
         union all
         select case l.association_type when 'postcode' then 'postcode' else 'geography' end,
         case l.association_type when 'postcode' then 'postcode' else 'geography' end,e.entity_id,l.location_group_id,null,
@@ -107,7 +116,7 @@ def interfaces(db, build):
         from location_record l join source_observation o using(source_record_id)
         join source_edition e using(source_edition_id) join source_name n using(source_observation_id)
         where o.record_state='active' and o.record_kind in ('site','service','practice','service_base')
-        and coalesce(o.native_class_code,'') not like '%RO31%'
+        and site_in_scope(e.source_product_id,o.native_class_code)
         and o.source_observation_id<>l.selected_observation_id
         and not exists (select 1 from history h where h.source_observation_id=o.source_observation_id)
         and not {repeated_current_name('n')}
@@ -135,12 +144,9 @@ def interfaces(db, build):
         e.code_system,e.organisation_id,l.relation_kind,l.current_eligible,l.derivation_rule
         from entity_location l join search_entity e using(entity_id) left join source_relationship r using(assertion_id)
         left join source_address a using(source_address_id) where l.association_type<>'self'""")
-    stop=",".join(literal(x) for x in STOPWORDS)
     db.execute(f"""create table components as select * exclude(component) replace ('keyword_component' as detail_kind,
         'group-keywords-1' as derivation_rule, component as value_text)
-        from (select *, case when detail_kind='identifier' then identifier_system||':'||value_text
-        when starts_with(native_label,'postcode:') then value_text else
-        array_to_string(list_filter(string_split(norm(value_text),' '),lambda v: v not in ({stop})),' ') end component
+        from (select *, {keyword_sql()} component
         from details where current_eligible and (detail_kind in ('name','organisation_assertion') or
         (detail_kind='identifier' and native_label='native_id') or
         (detail_kind='geography' and starts_with(native_label,'postcode:')))) x where nullif(component,'') is not null""")

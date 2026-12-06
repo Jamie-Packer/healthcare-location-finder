@@ -194,30 +194,30 @@ def test_explicit_site_link_distinguishes_observation_ties_from_code_conflicts(
 def test_tied_observations_keep_the_product_country_without_a_current_postcode(stage_db, terminated):
     writer = Writer(stage_db)
     facts = Facts(writer, DATE)
-    facts.product = "ods/ets"
+    facts.product = "ods/wlhbsite"
     facts.edition = edition(stage_db, facts.product)
     for code, name, updated in (("RXONE", "One", "2026-06-01"),
                                  ("RXTWO", "Two", "2026-06-01"), ("RXTWO", "Two Annex", None)):
         facts.locator = name
-        facts.consume(dict(code=code, name=name, updated=updated, postcode="GU1 1AA" if terminated else None),
+        facts.consume(dict(code=code, name=name, updated=updated, postcode="CF10 1AA" if terminated else None),
                       "code", "ods", "site", "ods")
     writer.flush()
     if terminated:
-        stage_db.execute("update geo_postcodes set terminated=true where postcode_compact='GU11AA'")
+        stage_db.execute("update geo_postcodes set terminated=true where postcode_compact='CF101AA'")
         stage_db.execute("""update source_address set postcode_lookup_outcome='terminated',
             postcode_lookup_rule='nspl-1', postcode_lookup_source_edition_id=(
                 select source_edition_id from source_edition where source_product_id='ons/postcodes')
-            where postcode_compact='GU11AA'""")
+            where postcode_compact='CF101AA'""")
     resolve(stage_db)
     project(stage_db, DATE, {"requests": []})
     interfaces(stage_db, "country-tie-build")
     assert stage_db.execute("""select r.native_identifier,e.display_name,l.geography_basis,l.current_eligible
         from entity_location l join source_record r using(source_record_id) join search_entity e using(entity_id)
         where r.native_identifier in ('RXONE','RXTWO') and e.entity_type='country' and l.current_eligible order by 1""").fetchall() == [
-        ("RXONE", "England", "product_country", True), ("RXTWO", "England", "product_country", True)]
+        ("RXONE", "Wales", "product_country", True), ("RXTWO", "Wales", "product_country", True)]
     assert stage_db.execute("""select count(distinct m.source_record_id) from member_filter m
         join source_record r using(source_record_id) where r.native_identifier in ('RXONE','RXTWO')
-        and facet='country' and facet_value='England'""").fetchall() == [(2,)]
+        and facet='country' and facet_value='Wales'""").fetchall() == [(2,)]
     validate(stage_db)
 
 

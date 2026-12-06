@@ -171,8 +171,10 @@ INSPECTORATE_REQUIRED = (
     "Service_Postcode",
     "ServiceStatus",
 )
-PHS_HOSPITAL_REQUIRED = ("HospitalCode", "HospitalName", "Postcode", "HealthBoard")
-PHS_PRACTICE_REQUIRED = ("PracticeCode", "GPPracticeName", "Postcode", "HB")
+PHS_HOSPITAL_REQUIRED = ("HospitalCode", "HospitalName", "Postcode", "HealthBoard", "CouncilArea",
+                         "AddressLine1", "AddressLine2", "AddressLine3", "AddressLine4")
+PHS_PRACTICE_REQUIRED = ("PracticeCode", "GPPracticeName", "Postcode", "HB", "PracticeType",
+                         "AddressLine1", "AddressLine2", "AddressLine3", "AddressLine4")
 PHS_BOARD_REQUIRED = ("CA", "HB", "HBName")
 
 
@@ -205,18 +207,16 @@ def _mapped_rows(
             continue
         mapped = {out_name: _supplied(record[header]) for header, out_name in columns.items() if header in record}
         if _clean(mapped.get("service_urn") or mapped.get("service_id")):
-            if _clean(mapped.get("name")):
-                if label == "CIW register":
-                    # Retain structured clues from these fields, with the
-                    # remaining free text outside the published projection.
-                    other = record.get(CIW_EXTENT_FIELDS["other_service_postcodes"])
-                    if other:
-                        tokens = re.findall(r"\b[A-Z]{1,2}[0-9][A-Z0-9]?\s?[0-9][A-Z]{2}\b", other, re.I)
-                        mapped["other_service_postcodes"] = "\n".join(t for t in tokens if postcode(t))
-                    area = _clean(record.get(CIW_EXTENT_FIELDS["domiciliary_area"]))
-                    if area.casefold() in CIW_AREA_LABELS:
-                        mapped["domiciliary_area"] = area
-                rows.append(mapped)
+            if label == "CIW register":
+                # Retain structured clues, not the remaining free text.
+                other = record.get(CIW_EXTENT_FIELDS["other_service_postcodes"])
+                if other:
+                    tokens = re.findall(r"\b[A-Z]{1,2}[0-9][A-Z0-9]?\s?[0-9][A-Z]{2}\b", other, re.I)
+                    mapped["other_service_postcodes"] = "\n".join(t for t in tokens if postcode(t))
+                area = _clean(record.get(CIW_EXTENT_FIELDS["domiciliary_area"]))
+                if area.casefold() in CIW_AREA_LABELS:
+                    mapped["domiciliary_area"] = area
+            rows.append(mapped)
     return rows
 
 
@@ -272,7 +272,7 @@ def convert_rqia(source: Path, dest: Path) -> int:
                 (label, indexes[header]) for header, label in fields.items() if header in indexes
             )
         }
-        if not _clean(record["service_id"]) or not _clean(record["name"]):
+        if not _clean(record["service_id"]):
             continue
         if record["category"].strip() not in RQIA_CATEGORIES:
             continue
@@ -296,7 +296,7 @@ def convert_phs_hospitals(source: Path, dest: Path) -> int:
     for record in _csv_records(source, PHS_HOSPITAL_REQUIRED, "PHS hospitals"):
         code = record.get("HospitalCode", "")
         name = record.get("HospitalName", "")
-        if not code or not name:
+        if not code:
             continue
         rows.append({
             "hospital_code": code,
@@ -320,7 +320,7 @@ def convert_phs_practices(source: Path, dest: Path) -> int:
     for record in _csv_records(source, PHS_PRACTICE_REQUIRED, "PHS practices"):
         code = record.get("PracticeCode", "")
         name = record.get("GPPracticeName", "")
-        if not code or not name:
+        if not code:
             continue
         rows.append({
             "practice_code": code,

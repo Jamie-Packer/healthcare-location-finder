@@ -12,7 +12,7 @@ PUBLISHERS = dict(ods="NHS England", cqc="Care Quality Commission", ciw="Care In
                   maintained="Maintained Northern Ireland hospital list")
 PROVIDERS = {"cqc": ("provider_id","cqc_provider"), "ciw": ("provider_urn","ciw_provider"),
              "care_inspectorate": ("provider_id","care_inspectorate_provider")}
-ATTRIBUTES = set("role primary_role record_class service_subtype primary_category care_home sector category practice_type combined_service combined_case checked_on council_name local_authority local_authority_name region_name provider_type provider_ownership health_board_name council_code high_level_geography max_approved_places domiciliary_area".split())
+ATTRIBUTES = set("role allocation_subtype prescribing_setting_roles record_class service_subtype primary_category care_home sector category practice_type combined_service combined_case checked_on council_name local_authority local_authority_name region_name provider_type provider_ownership health_board_name council_code high_level_geography max_approved_places domiciliary_area".split())
 ADDRESSES = ("address_1","address_2","address_3","town","postcode","country_name","uprn","address_text")
 ADDRESS_COLS = ("address_line_1","address_line_2","address_line_3","town","postcode","country_name","uprn","address_text")
 RULE = "register-interpretation-1"
@@ -65,6 +65,8 @@ def observation_state(product, row, origin, evaluation):
             return "unknown", "explicit", ("not_yet_effective", timing)
     if prefix == "ord" and native != "ACTIVE":
         return "unknown", "explicit" if status else "not_supplied", None
+    if prefix == "ods" and native and native != "ACTIVE":
+        return "unknown", "explicit", None
     return "active", "explicit" if status else "product_scope", None
 
 
@@ -136,6 +138,8 @@ class Facts:
         if mapped == "home_care" and kind == "service":
             kind = "service_base"
         def field(k):
+            if origin == "embedded_endpoint" and k in ("address_1", "address_2", "address_3", "town", "postcode"):
+                return source_field(self.product, "provider_" + k)
             if self.product.startswith("ord/"):
                 if k in ("legal_start","legal_end","operational_start","operational_end"):
                     family, edge = k.split("_")
@@ -143,7 +147,7 @@ class Facts:
                 return {"code":"OrgId.extension","name":"Name","updated":"LastChangeDate",
                         "record_class":"orgRecordClass","role":"Roles.Role.id"}.get(k,k)
             return source_field(self.product,k)
-        preferred = "alternative" if self.product == "ods/npraccur" and text(row.get("alternative")) else primary
+        preferred = primary
         names = [(field(k),"primary" if k==preferred else role,0,row[k]) for k,role in (
             (primary,"alternative"),("alternative","alternative"),("brand_name","brand"),("known_as","known_as")
         ) if text(row.get(k))]
@@ -236,7 +240,7 @@ class Facts:
         path = source_field(self.product,field)
         bucket = key("ac1","endpoint-field-bucket-1",self.product,rid,target,code,path)
         retained = canonical([code,path,sorted(dates.items()),"inactive" if ended else None])
-        aid = key("as1",self.edition,rid,target,field,oid,checksum(retained))
+        aid = key("as1",self.edition,rid,target,field,oid,target_obs,checksum(retained))
         if aid in self.seen_assertions:
             return
         self.seen_assertions.add(aid)
