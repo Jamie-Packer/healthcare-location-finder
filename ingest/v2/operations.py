@@ -18,6 +18,11 @@ def degradation(manifest, ledger, *, bridge_enabled=True):
     stale = sum(row["freshness_state"] == "stale" for row in ledger["requests"])
     if bridge_enabled and stale:
         reasons.append(f"ORD stale codes: {stale}")
+    if bridge_enabled:
+        for outcome in ("failed", "success_empty", "not_attempted"):
+            count = sum(r["lookup_outcome"] == outcome for r in ledger["requests"])
+            if count:
+                reasons.append(f"ORD checks {outcome}: {count}")
     maintained = manifest.get("maintained_review", {})
     if maintained.get("state") != "current":
         reasons.append("Maintained NI hospital list: review overdue or date missing")

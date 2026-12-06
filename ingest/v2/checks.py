@@ -25,13 +25,12 @@ CHECKS = {
     "assertion endpoints": """select 1 from source_relationship r left join source_observation s on s.source_observation_id=r.subject_observation_id
         left join source_observation t on t.source_observation_id=r.target_observation_id where s.source_record_id<>r.subject_record_id
         or t.source_record_id<>r.target_record_id or s.source_edition_id<>r.source_edition_id or t.source_edition_id<>r.source_edition_id""",
-    "one eligible mapping": """with eligible as (select distinct source_record_id from source_observation
-        join source_edition using(source_edition_id)
-        where record_kind in ('site','service','practice','service_base') and record_state='active'
-        and source_product_id not like 'ord/%'
-        and site_in_scope(source_product_id,native_class_code)), actual as (select source_record_id,count(*) n
+    "one eligible mapping": """with eligible as (select distinct source_record_id from eligible_site_observations), actual as (select source_record_id,count(*) n
         from location_record group by 1) select 1 from eligible full join actual using(source_record_id)
         where n is distinct from 1 or eligible.source_record_id is null""",
+    "contradicted current association": """select 1 from entity_location l join source_relationship r using(assertion_id)
+        where l.current_eligible and exists(select 1 from contradicted_organisation_targets t
+            where t.source_record_id=r.target_record_id)""",
     "one organisation mapping": """with eligible as (select source_record_id from source_observation where record_kind='organisation'
         union select target_record_id from source_relationship r where interpretation_kind<>'geography_of_source_record'
         and not exists(select 1 from source_observation o where o.source_record_id=r.target_record_id
@@ -42,7 +41,8 @@ CHECKS = {
         group by e.entity_id having count(*) filter(where is_preferred)<>1""",
     "unit pair": """select 1 from location_record l join source_observation o on o.source_observation_id=l.selected_observation_id
         left join source_name n on n.source_name_id=l.unit_source_name_id left join source_address a on a.source_address_id=l.unit_source_address_id
-        where o.source_record_id<>l.source_record_id or o.record_state<>'active' or n.source_observation_id is distinct from a.source_observation_id
+        where o.source_record_id<>l.source_record_id or not exists(select 1 from eligible_site_observations s
+            where s.source_observation_id=l.selected_observation_id) or n.source_observation_id is distinct from a.source_observation_id
         or (n.source_name_id is not null and not exists(select 1 from location_record m where m.unit_anchor_record_id=l.unit_anchor_record_id
         and m.selected_observation_id=n.source_observation_id))""",
     "unit assignment": """select 1 from location_record group by unit_anchor_record_id having count(distinct location_group_id)<>1 or
@@ -133,6 +133,49 @@ def reject(db,label,sql):
         raise PipelineError(f"Invalid catalogue: {label}")
 
 
+def validate_identity_links(db):
+    """Check published link witnesses and connectivity, without resolving again."""
+    reject(db, "identity link evidence coverage", """select 1 from resolution_decision d
+        cross join (values ('left'),('right')) sides(side)
+        where d.decision_outcome='accepted' and d.decision_kind in ('location_identity_link','organisation_identity_link')
+          and (not exists(select 1 from resolution_evidence e where e.resolution_decision_id=d.resolution_decision_id
+                and e.evidence_side=side and e.evidence_role=case when d.reason_code='exact_name_address' then 'chosen_name' else 'identity_claim' end
+                and e.evidence_table=case when d.reason_code='exact_name_address' then 'source_name' else 'source_identifier' end)
+            or (d.decision_kind='organisation_identity_link' and d.reason_code='legacy_validated_cross_reference'
+                and not exists(select 1 from resolution_evidence e where e.resolution_decision_id=d.resolution_decision_id
+                    and e.evidence_side=side and e.evidence_role='chosen_name' and e.evidence_table='source_name'))
+            or (d.reason_code='exact_name_address' and not exists(select 1 from resolution_evidence e
+                where e.resolution_decision_id=d.resolution_decision_id and e.evidence_side=side
+                  and e.evidence_role='chosen_address' and e.evidence_table='source_address'))
+            or (d.decision_kind='location_identity_link' and d.reason_code='legacy_validated_cross_reference'
+                and (not exists(select 1 from resolution_evidence e where e.resolution_decision_id=d.resolution_decision_id
+                    and e.evidence_side=side and e.evidence_role='supporting_assertion' and e.evidence_table='source_relationship')
+                  or (d.rule_version='site-preference-2' and not exists(select 1 from resolution_evidence e
+                    where e.resolution_decision_id=d.resolution_decision_id and e.evidence_side=side
+                      and e.evidence_role='chosen_address' and e.evidence_table='source_address')))))""")
+    for kind, table, owner in (("location", "location_record", "unit_anchor_record_id"),
+                               ("organisation", "organisation_record", "organisation_id")):
+        membership = dict(db.execute(f"select source_record_id,{owner} from {table}").fetchall())
+        parent = {r:r for r in membership}
+
+        def root(r):
+            while parent[r] != r:
+                parent[r] = parent[parent[r]]
+                r = parent[r]
+            return r
+
+        for a,b in db.execute("""select left_record_id,right_record_id from resolution_decision
+                where decision_kind=? and decision_outcome='accepted'""", [kind+"_identity_link"]).fetchall():
+            if a not in membership or b not in membership or membership[a] != membership[b]:
+                raise PipelineError(f"Invalid catalogue: {kind} link membership")
+            parent[root(a)] = root(b)
+        components = {}
+        for r, group in membership.items():
+            representative = components.setdefault(group, root(r))
+            if representative != root(r):
+                raise PipelineError(f"Invalid catalogue: {kind} identity link connectivity")
+
+
 def validate(db):
     for table in TABLES:
         pk=primary(table)
@@ -151,6 +194,7 @@ def validate(db):
             reject(db,table+"."+field,f"select 1 from {table} s anti join {target} t on s.{field}=t.{primary(target)} where s.{field} is not null")
     for label,sql in CHECKS.items():
         reject(db,label,sql)
+    validate_identity_links(db)
     for kind, table, entity, method in (
         ("location","location_record","location_group_id","location_group"),
         ("organisation","organisation_record","organisation_id","organisation"),

@@ -7,7 +7,7 @@ from pathlib import Path
 from ingest.convert import CIW_COLUMNS, CIW_EXTENT_FIELDS, INSPECTORATE_COLUMNS, RQIA_FIELDS, RQIA_OPTIONAL_FIELDS, OUTPUT_FIELDS
 from ingest.cqc_spreadsheet import ACTIVE_COLUMNS, DEACTIVATED_COLUMNS
 from .errors import PipelineError
-from .identity import canonical, normalise, has_role
+from .identity import calendar, canonical, normalise, has_role
 
 SEEDS = Path(__file__).resolve().parents[2] / "dbt" / "seeds"
 ODS = {
@@ -151,7 +151,8 @@ def read_product(root, product, *, require_evidence=False):
             minimum = 10
             if require_evidence:
                 from .intake import REGISTRY
-                minimum = max(minimum, REGISTRY[product].minimum_columns)
+                minimum = max(minimum, REGISTRY[product].minimum_columns,
+                              max(i for i in ods_fields(product).values() if i is not None) + 1)
             for i, values in enumerate(csv.reader(handle), 1):
                 if len(values) < minimum or not values[0].strip():
                     raise PipelineError(f"Invalid {product} identity at row {i}")
@@ -177,5 +178,7 @@ def read_product(root, product, *, require_evidence=False):
                     continue
                 if not row[native].strip():
                     raise PipelineError(f"Missing identity in {product} row {i}")
+                if product == "ciw/services" and row.get("updated", "").strip() and calendar(row["updated"]) is None:
+                    raise PipelineError(f"Invalid CIW update date at row {i}")
                 protect_provider_address(row)
                 yield i, row

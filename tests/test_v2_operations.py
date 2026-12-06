@@ -427,7 +427,7 @@ def test_degradation_summary_includes_products_bridge_and_maintained_review(tmp_
 
     manifest = dict(sources=[dict(product="ods/ets", state="cached"), dict(product="cqc/deactivated_locations", state="omitted")],
                     enrichment_state="degraded", maintained_review={"state": "review_overdue"})
-    ledger = {"requests": [{"freshness_state": "stale"}]}
+    ledger = {"requests": [{"freshness_state": "stale", "lookup_outcome": "success_nonempty"}]}
     reasons = degradation(manifest, ledger)
     assert len(reasons) == 5
     assert len(degradation(manifest, ledger, bridge_enabled=False)) == 3

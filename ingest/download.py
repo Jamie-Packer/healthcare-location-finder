@@ -208,26 +208,20 @@ def _header(path: Path) -> list[str]:
 def build_postcode_parquet(extracted: Path, parquet: Path) -> None:
     header = _header(extracted)
     lookup = {name.lower(): name for name in header}
-    if "pcds" not in lookup:
-        raise RuntimeError("Postcode file has no pcds column")
+    if missing := {"pcds", "doterm"} - lookup.keys():
+        from ingest.v2.errors import SourceSchemaError
+        raise SourceSchemaError("Postcode file is missing columns: " + ", ".join(sorted(missing)))
     columns = pick_postcode_columns(header)
-    doterm = lookup.get("doterm")
-    order = (
-        f"case when \"{doterm}\" is null or \"{doterm}\" = '' then 0 else 1 end"
-        if doterm
-        else "0"
-    )
+    doterm = lookup["doterm"]
+    order = f"case when \"{doterm}\" is null or \"{doterm}\" = '' then 0 else 1 end"
     selects = [
         f"upper(replace(\"{lookup['pcds']}\", ' ', '')) as postcode_compact",
     ]
     for alias, source in columns.items():
         selects.append(f"nullif(\"{source}\", '') as {alias}")
-    if doterm:
-        selects.append(
-            f"case when \"{doterm}\" is null or \"{doterm}\" = '' then false else true end as terminated"
-        )
-    else:
-        selects.append("false as terminated")
+    selects.append(
+        f"case when \"{doterm}\" is null or \"{doterm}\" = '' then false else true end as terminated"
+    )
     print("build postcode parquet", flush=True)
     duckdb.sql(
         f"""

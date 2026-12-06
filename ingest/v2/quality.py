@@ -6,7 +6,7 @@ from .errors import PipelineError
 
 def evidence_metrics(db, prefix=""):
     observations = f"""select e.source_product_id product, o.source_observation_id oid,
-        o.registration_start_date, o.registration_end_date from {prefix}source_observation o
+        o.registration_start_date, o.registration_end_date, o.source_updated_date from {prefix}source_observation o
         join {prefix}source_edition e using(source_edition_id) where o.observation_origin='independent_record'"""
     # Attribute each metric to its contributing product. No fixed national totals.
     queries = {
@@ -19,6 +19,7 @@ def evidence_metrics(db, prefix=""):
             where a.address_line_1 is not null group by 1""",
         "registration_start_filled": f"select product,count(*) from ({observations}) where registration_start_date is not null group by 1",
         "registration_end_filled": f"select product,count(*) from ({observations}) where registration_end_date is not null group by 1",
+        "source_updated_filled": f"select product,count(*) from ({observations}) where source_updated_date is not null group by 1",
         "locations": f"""select o.product,count(*) from {prefix}location_record l
             join ({observations}) o on o.oid=l.selected_observation_id group by 1""",
         "groups": f"""select o.product,count(distinct l.location_group_id) from {prefix}location_record l
@@ -64,7 +65,7 @@ def check_regression(current, previous, overrides, omitted=()):
             if not within_band(new, old, 0.25, 40):
                 violations.append(f"{product} {metric}: {old} -> {new}")
         old_rows, new_rows = before.get("observations", 0), after.get("observations", 0)
-        for metric in ("postcode_filled", "address_filled", "registration_start_filled", "registration_end_filled", "site_crossrefs"):
+        for metric in ("postcode_filled", "address_filled", "registration_start_filled", "registration_end_filled", "source_updated_filled", "site_crossrefs"):
             if old_rows >= 40 and new_rows >= 40:
                 old_rate, new_rate = before.get(metric, 0) / old_rows, after.get(metric, 0) / new_rows
                 # Compare integer ratios so an exact ten-point change stays

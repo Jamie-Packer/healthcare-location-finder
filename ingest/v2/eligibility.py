@@ -2,7 +2,38 @@
 
 from .storage import literal
 
-POLICY = "relationship-current-1"
+POLICY = "relationship-current-2"
+
+
+def observation_eligibility(db, evaluation):
+    """Evaluate narrow native lifecycle contradictions without changing claims."""
+    day = "date " + literal(evaluation)
+    db.execute(f"""create or replace view eligible_site_observations as
+        select o.source_observation_id, o.source_record_id from source_observation o
+        join source_edition e using(source_edition_id)
+        where o.record_state='active' and o.record_kind in ('site','service','practice','service_base')
+          and e.source_product_id not like 'ord/%' and site_in_scope(e.source_product_id,o.native_class_code)
+          and not (e.source_product_id='cqc/locations' and exists (
+              select 1 from source_observation ended join source_edition archive on archive.source_edition_id=ended.source_edition_id
+              where ended.source_record_id=o.source_record_id and archive.source_product_id='cqc/deactivated_locations'
+                and ended.registration_start_date=o.registration_start_date
+                and ended.registration_end_date<= {day}
+                and ended.registration_end_date>=ended.registration_start_date))""")
+    # Only an independently observed organisation can contradict an endpoint.
+    # An archived service's embedded provider is not a closure of that provider.
+    # Independently supported renewal remains eligible; unknown/missing targets
+    # and unrelated earlier registrations do not veto owner-supplied assertions.
+    db.execute(f"""create or replace view contradicted_organisation_targets as
+        select distinct t.source_record_id from source_observation t
+        where t.record_kind='organisation' and t.observation_origin='independent_record'
+          and (t.record_state='inactive' and (
+                coalesce(t.operational_end_date,t.legal_end_date)<= {day}
+                or upper(t.native_status) in ('CLOSED','INACTIVE','CANCELLED','DEACTIVATED','ARCHIVED'))
+            or exists(select 1 from source_attribute a where a.source_observation_id=t.source_observation_id
+                      and a.attribute_key='observation_date_issue' and a.value_text='not_yet_effective'))
+          and not exists(select 1 from source_observation active where active.source_record_id=t.source_record_id
+              and active.record_kind='organisation' and active.observation_origin='independent_record'
+              and active.record_state='active')""")
 
 # A declared single-valued slot can supersede a prior value or become blank.
 # Strictly older dated values yield to the latest comparable date. Undated
@@ -69,6 +100,10 @@ def linked_assertions(db, evaluation):
         with facts as (
             select distinct r.*,l.location_group_id gid,s.source_product_id product,
                 o.record_state subject_state, dates.subject_issue,
+                exists(select 1 from contradicted_organisation_targets t where t.source_record_id=r.target_record_id) target_conflict,
+                (o.record_state='active' and o.record_kind in ('site','service','practice','service_base')
+                 and s.source_product_id not like 'ord/%' and not exists(select 1 from eligible_site_observations a
+                     where a.source_observation_id=o.source_observation_id)) subject_conflict,
                 coalesce(issue.value_text='invalid_applicable_interval', false) malformed_relationship,
                 coalesce(issue.value_text='unselected_invalid_interval', false) uncertain_relationship,
                 f.supported slot_supported, f.conflict slot_conflict,
@@ -95,7 +130,7 @@ def linked_assertions(db, evaluation):
             left join product_freshness p on p.product=s.source_product_id
         ), evaluated as (
             select *, case
-                when instance_conflict or slot_conflict or subject_issue='status_date_conflict' or
+                when instance_conflict or slot_conflict or subject_conflict or target_conflict or subject_issue='status_date_conflict' or
                      (state_basis='explicit' and assertion_state='active' and ended and not malformed_relationship)
                      then 'conflicting_evidence'
                 when assertion_state='inactive' or subject_state='inactive' or (ended and not malformed_relationship)

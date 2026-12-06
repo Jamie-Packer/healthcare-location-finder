@@ -21,6 +21,13 @@ nullif(trim({{ column_name }}), '')
 try_strptime({{ ods_text(column_name) }}, '%Y%m%d')::date
 {% endmacro %}
 
+{% macro cqc_date(column_name) %}
+coalesce(
+    try_cast({{ ods_text(column_name) }} as timestamp),
+    try_strptime({{ ods_text(column_name) }}, '%d/%m/%Y')
+)::date
+{% endmacro %}
+
 {% macro address_of(columns) %}
 nullif(concat_ws(', ',
     {%- for column in columns %}

@@ -1,7 +1,7 @@
 with current_candidates as (
     select *, coalesce(source_updated_date, effective_date) as comparable_date
     from {{ ref('profiles') }}
-    where state = 'active'
+    where oid in (select source_observation_id from {{ source('facts','eligible_site_observations') }})
       and kind in ('site','service','practice','service_base')
       and site_in_scope(product, native_class_code)
       and product not like 'ord/%'

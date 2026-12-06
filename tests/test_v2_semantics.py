@@ -90,7 +90,7 @@ def test_optional_address_rule_only_matches_agreed_current_offices(stage_db):
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.reason_code='exact_name_address' and d.decision_outcome='accepted'""").fetchall() == [("9 New Street",)]
     assert stage_db.execute("""select distinct rule_version from resolution_decision
-        where reason_code='exact_name_address' and decision_outcome='accepted'""").fetchall() == [("org-conformance-1",)]
+        where reason_code='exact_name_address' and decision_outcome='accepted'""").fetchall() == [("org-conformance-2",)]
     assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.decision_outcome='ambiguous' and e.evidence_role='conflicting_claim'""").fetchall() == [("3 Other Street",)]
@@ -715,12 +715,14 @@ def test_verifier_binds_evaluation_date_to_the_manifest_and_associations(v2_rele
 
 def test_dbt_audits_against_the_integrated_candidate(v2_release):
     from ingest.v2.relational import MODELS, TEMPLATES, selection_stages
+    from ingest.v2.eligibility import observation_eligibility
 
     with connect(":memory:") as db:
         for table in ("source_record", "source_edition", "source_observation", "source_name",
                       "source_address", "source_attribute", "source_identifier", "source_relationship",
                       "location_record", "organisation_record", "search_entity", "entity_location", "entity_alias"):
             db.execute(f"create view {table} as select * from read_parquet({literal(v2_release/(table+'.parquet'))})")
+        observation_eligibility(db, DATE)
         selection_stages(db)
         for audit in sorted((MODELS.parent/"tests").glob("*.sql")):
             sql = TEMPLATES.from_string(audit.read_text()).render(source=lambda _, table: table, ref=lambda name: name)

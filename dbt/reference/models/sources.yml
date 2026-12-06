@@ -12,6 +12,7 @@ sources:
       - name: source_address
       - name: source_attribute
       - name: source_relationship
+      - name: eligible_site_observations
       - name: location_record
       - name: location_group
       - name: organisation_record

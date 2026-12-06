@@ -19,7 +19,7 @@ from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, S
 from .stage import connect
 from .storage import literal
 from .serving_checks import verify_interfaces
-from .eligibility import current_organisations
+from .eligibility import current_organisations, observation_eligibility
 
 def write_json(path,value):
     path.write_text(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False)+"\n",encoding="utf-8",newline="\n")
@@ -81,7 +81,8 @@ def export(db, work, out, manifest, diff):
     (out/"ATTRIBUTION.md").write_text(attribution_markdown(int(manifest["built_at"][:4])), encoding="utf-8")
     (out/"coverage.md").write_text("# Source coverage\n\n" + "\n".join(
         f"- {p['product']}: {p['state']}, {p['rows']:,} rows." for p in manifest["sources"]
-    ) + "\n\nOptional organisation lookups: " + manifest["enrichment_state"] + ".\n", encoding="utf-8")
+    ) + "\n\nOptional organisation data availability: " + manifest["enrichment_state"] + ".\n"
+      + "\n".join(f"- {reason}" for reason in manifest.get("degradation_reasons", [])) + "\n", encoding="utf-8")
     manifest["metadata"] = {name: asset(out/name) for name in METADATA}
     cache = work/"cache"
     cache_files = {p.relative_to(cache).as_posix(): p for p in cache.rglob("*") if p.is_file()}
@@ -194,6 +195,7 @@ def verify(directory):
             if db.execute(f"select 1 from (select {pk},lag({pk}) over() as previous from {table}) "
                           f"where {pk}<previous limit 1").fetchone():
                 raise PipelineError(f"Row order mismatch for {table}")
+        observation_eligibility(db, m['evaluation_date'])
         validate(db)
         reject(db, "association evaluation date", f"""select 1 from entity_location
             where evaluation_date is distinct from date {literal(m['evaluation_date'])}""")

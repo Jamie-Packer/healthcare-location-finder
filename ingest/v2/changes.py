@@ -285,11 +285,21 @@ def compare(db,build,previous=None,v1=None):
         if old:
             snapshots.append(("previous", "old_", old))
         for marker in keys:
+            # Older producers included the subject in the comparison key.
+            # Compare the publisher-qualified native ID across that boundary.
+            instances = set()
+            for _, prefix, _ in snapshots:
+                instances.update(db.execute(f"""select e.publisher,r.native_relationship_id
+                    from {prefix}source_relationship r join {prefix}source_edition e using(source_edition_id)
+                    where r.assertion_comparison_key={literal(marker)} and r.native_relationship_id is not null""").fetchall())
+            same_instance = " or ".join(f"(e.publisher={literal(p)} and r.native_relationship_id={literal(n)})"
+                                       for p, n in sorted(instances)) or "false"
             details[marker] = {}
             for label, prefix, bid in snapshots:
-                details[marker][label] = [dict(row, build_id=bid) for row in rows(db,f"""select assertion_id,
-                    subject_record_id,target_record_id,native_relation_code,target_role_code,assertion_state
-                    from {prefix}source_relationship where assertion_comparison_key={literal(marker)} order by assertion_id""")]
+                details[marker][label] = [dict(row, build_id=bid) for row in rows(db,f"""select r.assertion_id,
+                    r.subject_record_id,r.target_record_id,r.native_relation_code,r.target_role_code,r.assertion_state
+                    from {prefix}source_relationship r join {prefix}source_edition e using(source_edition_id)
+                    where r.assertion_comparison_key={literal(marker)} or ({same_instance}) order by r.assertion_id""")]
         return details
     report["native_instance_conflict_details"] = conflict_details(report["native_instance_conflicts"])
     if previous is None:
@@ -311,8 +321,10 @@ def compare(db,build,previous=None,v1=None):
     old=m["build_id"]
     report.update(comparison_kind="adjacent_v2",previous_build_id=old)
     reused = [r[0] for r in db.execute("""select distinct a.assertion_comparison_key
-        from source_relationship a join old_source_relationship b using(assertion_comparison_key)
-        where a.assertion_comparison_scheme='native-instance-1' and
+        from source_relationship a join source_edition ae on ae.source_edition_id=a.source_edition_id
+        join old_source_relationship b on b.native_relationship_id=a.native_relationship_id
+        join old_source_edition be on be.source_edition_id=b.source_edition_id and be.publisher=ae.publisher
+        where a.assertion_comparison_scheme='native-instance-1' and b.assertion_comparison_scheme='native-instance-1' and
         row(a.subject_record_id,a.target_record_id,a.native_relation_code,a.target_role_code) is distinct from
         row(b.subject_record_id,b.target_record_id,b.native_relation_code,b.target_role_code)""").fetchall()]
     report["native_instance_conflicts"] = sorted(set(report["native_instance_conflicts"]) | set(reused))

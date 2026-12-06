@@ -7,11 +7,11 @@ from .identity import canonical, key, members, normalise
 from .relational import selection_stages
 from .storage import Writer, rows
 
-ORG_RULE = "org-conformance-1"
-SITE_RULE = "site-preference-1"
+ORG_RULE = "org-conformance-2"
+SITE_RULE = "site-preference-2"
 GROUP_RULE = "location-grouping-1"
 CONFLICT_RULE = "qualified-identifier-conflicts-1"
-LEGACY_NHS_RULE = "cqc-ods-public-provider-1"
+LEGACY_NHS_RULE = "cqc-ods-public-provider-2"
 
 
 class Components:
@@ -62,6 +62,7 @@ def organisations(db,w,enable_address):
     crosswalk_grain = set()
     observed_grains = defaultdict(set)
     grain_observations = defaultdict(set)
+    incompatible_public_ownership = set()
 
     def declared_grain(r):
         role = normalise(r["provider_ownership"] or r["native_class_label"])
@@ -75,6 +76,9 @@ def organisations(db,w,enable_address):
         from organisation_observations p left join source_attribute a on a.source_observation_id=p.oid
         and a.attribute_key='provider_ownership' where p.state='active'"""):
         value = declared_grain(r)
+        if r["product"].startswith("cqc/") and r["provider_ownership"] and value != "public_nhs":
+            incompatible_public_ownership.add(r["rid"])
+            grain_observations[r["rid"]].add(r["oid"])
         if value != "unknown":
             observed_grains[r["rid"]].add(value)
             grain_observations[r["rid"]].add(r["oid"])
@@ -120,7 +124,7 @@ def organisations(db,w,enable_address):
             company_conflict = len(legal[r["rid"]].keys() | legal[p["rid"]].keys()) > 1
             claims.extend((s,"conflicting_claim" if company_conflict else "identity_claim","source_identifier",c)
                           for s,q in (("left",r),("right",p)) for ids in legal[q["rid"]].values() for c in ids)
-            compatible = (len(observed_grains[r["rid"]]) <= 1
+            compatible = (r["rid"] not in incompatible_public_ownership and len(observed_grains[r["rid"]]) <= 1
                           and grain(r, infer_from_registration=False) in ("public_nhs","unknown"))
             if not compatible:
                 claims.extend(grain_evidence(r["rid"], "left"))
@@ -294,7 +298,8 @@ def locations(db,w,orgs,nhs_crosswalks):
             compatible=link["source_compatible"]
             shared_parent=len(parents[a])==1 and parents[a]==parents[b] and any(
                 tuple(sorted((left,right))) in nhs_crosswalks for left in parent_records[a] for right in parent_records[b])
-            accepted=compatible and not ambiguous and (direct or shared_parent)
+            same_premises = bool(sites[a]["pc"] and sites[a]["pc"] == sites[b]["pc"])
+            accepted=compatible and not ambiguous and (direct or (shared_parent and same_premises))
             reason=("explicit_cross_reference" if direct else "legacy_validated_cross_reference") if accepted else (
                 "ambiguous_target" if ambiguous else "incompatible_grain" if not compatible else "insufficient_evidence")
             evidence=[("left","identity_claim","source_identifier",link["target_claim"]),
@@ -302,6 +307,8 @@ def locations(db,w,orgs,nhs_crosswalks):
             if not direct:
                 evidence.extend((s,"supporting_assertion","source_relationship",claim)
                                 for s,r in (("left",a),("right",b)) for claim in parent_claims[r])
+                evidence.extend((s,"chosen_address","source_address",sites[r]["aid"])
+                                for s,r in (("left",a),("right",b)) if sites[r]["aid"])
             decision(w,"location_identity_link",a,b,None,"accepted" if accepted else "ambiguous" if ambiguous else "withheld",
                      reason,SITE_RULE,evidence)
             if accepted:

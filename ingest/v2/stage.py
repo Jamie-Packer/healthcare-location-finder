@@ -89,4 +89,6 @@ def stage(db, raw, work, evaluation, bridge_path=None, *, projected=None, acquis
     writer.flush()
     geography(db,raw,cache,facts,projected,acquisitions)
     writer.flush()
+    from .eligibility import observation_eligibility
+    observation_eligibility(db, evaluation)
     (work/"coverage.json").write_text(json.dumps(facts.coverage,indent=2),encoding="utf-8")

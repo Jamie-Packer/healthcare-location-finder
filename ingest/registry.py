@@ -36,11 +36,11 @@ class SourceSpec:
 OGL = "Open Government Licence"
 
 ENGLAND_ODS = (
-    ("ods/etr.csv", "etr", 1_000, 100, 12, True),
+    ("ods/etr.csv", "etr", 1_000, 100, 14, True),
     ("ods/ets.csv", "ets", 10_000, 1_000, 15, True),
-    ("ods/ephp.csv", "ephp", 1_000, 100, 12, True),
+    ("ods/ephp.csv", "ephp", 1_000, 100, 14, True),
     ("ods/ephpsite.csv", "ephpsite", 10_000, 500, 15, True),
-    ("ods/eother.csv", "eother", 1_000, 40, 12, False),
+    ("ods/eother.csv", "eother", 1_000, 40, 14, False),
 )
 
 
@@ -108,11 +108,11 @@ SPECS: tuple[SourceSpec, ...] = (
         ),
         header=False,
     ),
-    _ods("ods/wlhb.csv", "wlhb", 200, 5, 10, "Wales", False),
-    _ods("ods/wlhbsite.csv", "wlhbsite", 20_000, 500, 12, "Wales", False),
+    _ods("ods/wlhb.csv", "wlhb", 200, 5, 14, "Wales", False),
+    _ods("ods/wlhbsite.csv", "wlhbsite", 20_000, 500, 14, "Wales", False),
     _ods("ods/epraccur.csv", "epraccur", 200_000, 8_000, 26, "Wales", False),
-    _ods("ods/niorg.csv", "niorg", 400, 10, 10, "Northern Ireland", False),
-    _ods("ods/npraccur.csv", "npraccur", 5_000, 200, 12, "Northern Ireland", False),
+    _ods("ods/niorg.csv", "niorg", 400, 10, 14, "Northern Ireland", False),
+    _ods("ods/npraccur.csv", "npraccur", 5_000, 200, 14, "Northern Ireland", False),
     SourceSpec(
         key="ciw/services.csv",
         nation="Wales",

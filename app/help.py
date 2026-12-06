@@ -34,6 +34,9 @@ the same place. We bring their records together when they have a compatible shar
 same standardised name and full postcode. You can check the underlying records when you need to
 distinguish services registered at the same premises.
 
+A coincidentally equal CQC and ODS code needs an agreed full postcode and a supported provider link.
+The same trust running both services is not enough to establish that they occupy the same place.
+
 A location can have links to several organisations. One organisation can link to many locations.
 Each link carries the role reported by its source. For example, the organisation that runs a service
 can differ from the one that commissions it. A health area can describe where the service is located.
@@ -67,6 +70,10 @@ and the Kent and Medway health area cover different places. Source records show 
 st.header("Source dates and older records")
 st.markdown("""
 The catalogue is usually rebuilt on Mondays. Each register has its own publication schedule.
+
+A closure for the same CQC registration prevents an older active copy being shown as current.
+A later registration can still be current. Organisation links with contradictory closure or future-start
+evidence are kept for inspection and withheld from current discovery.
 The evaluation date tells you when the build assessed the records. Earlier editions cover only what
 the catalogue has acquired. A registration may end when a service moves or changes provider.
 """)

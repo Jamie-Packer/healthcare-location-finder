@@ -305,6 +305,13 @@ def _restore_spec(bundle: Path, spec: SourceSpec) -> bool:
     return True
 
 
+V1_CACHE_COLUMNS = {
+    "cqc/locations.csv": "cqc_location_id name ods_code postcode town address_1 address_2 brand_name provider_id provider_name care_home sector primary_category region_name local_authority_name valid_from dormant".split(),
+    "cqc/deactivated_locations.csv": "cqc_location_id name ods_code postcode valid_from valid_to".split(),
+    "ciw/services.csv": "service_urn name known_as service_type service_subtype address_1 address_2 address_3 town postcode local_authority provider_urn provider_name provider_type company_number charity_number provider_registered_on".split(),
+}
+
+
 def _write_cache(dest: Path, included_keys: set[str] | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     allowed: set[str] | None = None
@@ -321,7 +328,20 @@ def _write_cache(dest: Path, included_keys: set[str] | None = None) -> None:
                 continue
             path = RAW / relative
             if path.exists() and path.stat().st_size > 0:
-                archive.write(path, relative.replace("\\", "/"))
+                name = relative.replace("\\", "/")
+                if fields := V1_CACHE_COLUMNS.get(name):
+                    # Shared converters retain additional v2 evidence. The v1
+                    # recovery cache keeps its original public column boundary.
+                    from io import TextIOWrapper
+
+                    with path.open(encoding="utf-8-sig", newline="") as source, \
+                            archive.open(name, "w") as member, TextIOWrapper(member, encoding="utf-8", newline="") as output:
+                        reader = csv.DictReader(source)
+                        writer = csv.DictWriter(output, fieldnames=[f for f in fields if f in reader.fieldnames], extrasaction="ignore")
+                        writer.writeheader()
+                        writer.writerows(reader)
+                else:
+                    archive.write(path, name)
     print(f"wrote {dest.name}", flush=True)
 
 

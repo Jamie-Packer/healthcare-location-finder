@@ -80,7 +80,7 @@ def calendar(value):
             return datetime.fromisoformat(value).date()
         except ValueError:
             return None
-    for fmt in ("%d/%m/%Y", "%d-%b-%Y"):
+    for fmt in ("%d/%m/%Y", "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%d-%b-%Y"):
         try:
             return datetime.strptime(value, fmt).date()
         except ValueError:

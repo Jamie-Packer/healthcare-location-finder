@@ -354,7 +354,7 @@ def include(facts, requests_, entries):
             facts.w.add("source_relationship",assertion_id=aid,
                 source_edition_id=eid,subject_record_id=rid,subject_observation_id=oid,target_record_id=target,
                 native_relationship_id=native,assertion_comparison_scheme=scheme,
-                assertion_comparison_key=key("ac1",scheme,PRODUCT,rid,*parts),source_field=field,
+                assertion_comparison_key=key("ac1",scheme,PRODUCT,*parts) if native else key("ac1",scheme,PRODUCT,rid,*parts),source_field=field,
                 native_relation_code=r["code"],native_relation_label=label,native_status=r["status"],assertion_state={
                     "ACTIVE":"active","INACTIVE":"inactive"}.get((r["status"] or "").upper(),"unknown"),
                 state_basis="explicit" if r["status"] else "not_supplied",target_role_code=r["target_role"],

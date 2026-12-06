@@ -2,10 +2,11 @@
 
 from .products import PRODUCTS, properties
 from .storage import literal
-from .eligibility import linked_assertions, current_organisations
+from .eligibility import POLICY, linked_assertions, current_organisations, observation_eligibility
 
 
 def project(db, evaluation, ledger, sources=()):
+    observation_eligibility(db, evaluation)
     db.execute("create table product_country(product varchar, country varchar)")
     db.executemany("insert into product_country values (?,?)",[(p,properties(p)[3]) for p in PRODUCTS])
     db.execute("create table bridge_age(edition varchar,freshness varchar)")
@@ -42,10 +43,10 @@ def project(db, evaluation, ledger, sources=()):
         from location_group join member_freshness f using(location_group_id)
         group by location_group_id, display_name""")
     linked_assertions(db,evaluation)
-    db.execute("""insert into routes by name select 'org:'||m.organisation_id eid,'organisation' etype,
+    db.execute(f"""insert into routes by name select 'org:'||m.organisation_id eid,'organisation' etype,
         o.organisation_name as label,r.gid,'organisation_assertion' typ,r.interpretation_kind relation,
         r.subject_record_id rid,r.assertion_id as assertion,k('ev1','assertion',r.assertion_id) witness,
-        'source_record' extent,'relationship-current-1' as rule,r.evaluated_state state,
+        'source_record' extent,{literal(POLICY)} as rule,r.evaluated_state state,
         r.basis,r.freshness from linked_assertions r join organisation_record m on m.source_record_id=r.target_record_id
         join organisation o using(organisation_id) where r.interpretation_kind<>'geography_of_source_record'""")
     db.execute("""create table board_names as select distinct health_board_code code,health_board_name as label,

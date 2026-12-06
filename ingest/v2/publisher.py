@@ -40,8 +40,11 @@ def metadata(work,build,now,enable_address,scope,ledger,checked=False):
     from .intake import freshness_policy, REQUIRED, registry_shape
 
     coverage=json.loads((work/"coverage.json").read_text())
-    rules=dict(grouping="location-grouping-1",preference="site-preference-1",organisation="org-conformance-1",
-               org_name_address_enabled=enable_address,relationships="relationship-current-1",native="fact-set-1")
+    from .resolution import SITE_RULE, ORG_RULE
+    from .eligibility import POLICY
+
+    rules=dict(grouping="location-grouping-1",preference=SITE_RULE,organisation=ORG_RULE,
+               org_name_address_enabled=enable_address,relationships=POLICY,native="fact-set-2")
     if scope == "full":
         for item in coverage:
             if item["state"] != "omitted":
