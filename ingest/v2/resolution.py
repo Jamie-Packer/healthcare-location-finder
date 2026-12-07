@@ -107,7 +107,7 @@ def organisations(db,w,enable_address):
         declared = declared_grain(r)
         if declared != "unknown":
             return declared
-        if infer_from_registration and legal[r["rid"]]:
+        if infer_from_registration and any((r['rid'], company) not in blocked for company in legal[r['rid']]):
             return "legal_provider"
         if r["product"] == "ods/ephp":
             return "operational_provider"

@@ -1,6 +1,6 @@
 # Company identity exceptions
 
-Reviewed 7 December 2026 against the pinned candidate. A company number can be misattributed to a parent, subsidiary, franchise or several providers. These exceptions withhold conformance; they never replace the native number or create a new legal identity. The executable exclusions bind namespace, native ID, observed name and number. A changed claim is evaluated afresh. Unresolved ownership is not a finding that a publisher is wrong.
+Reviewed 7 December 2026 against the pinned candidate. A company number can be misattributed to a parent, subsidiary, franchise or several providers. These exceptions withhold conformance and prevent the excluded registration establishing legal-provider grain; they never replace the native number or create a new legal identity. The executable exclusions bind namespace, native ID, observed name and number. A changed claim is evaluated afresh. Unresolved ownership is not a finding that a publisher is wrong.
 
 The bounded audit below covers the 29 accepted pairs whose names differ after case, punctuation and Ltd/Limited folding. All other qualified-registration rules remain unchanged. Former names, trading names and minor spelling differences do not receive a blanket veto. Evidence cited here was checked separately from the pinned source edition.
 

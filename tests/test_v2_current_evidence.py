@@ -221,6 +221,8 @@ def test_reviewed_false_company_link_is_withheld_but_renames_are_allowed(catalog
     mapping = dict(db.execute("""select r.native_identifier,m.organisation_id from organisation_record m
         join source_record r using(source_record_id)""").fetchall())
     assert mapping['1-101648089'] != mapping['1-101683972']
+    assert db.execute("select organisation_kind from organisation where organisation_id=?", [mapping['1-101648089']]).fetchall() == [('unknown',)]
+    assert db.execute("select organisation_kind from organisation where organisation_id=?", [mapping['1-101683972']]).fetchall() == [('legal_provider',)]
     assert mapping['RENAME-A'] == mapping['RENAME-B']
     assert db.execute("select count(*) from source_identifier where identifier_canonical='06723149'").fetchall() == [(2,)]
     assert db.execute("""select count(*) from resolution_decision d join resolution_evidence e using(resolution_decision_id)
