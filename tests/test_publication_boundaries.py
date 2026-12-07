@@ -37,9 +37,10 @@ NOW = datetime(2026, 12, 2, 18, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def staged(tmp_path):
-    with connect(tmp_path/'stage.duckdb') as db:
-        stage(db, ROOT/'dbt/fixtures', tmp_path, DAY)
+def staged(staged_template, tmp_path):
+    target = tmp_path / 'stage.duckdb'
+    shutil.copyfile(staged_template, target)
+    with connect(target) as db:
         yield db
 
 
@@ -164,26 +165,6 @@ def test_same_cqc_registration_closure_and_renewal(staged, current_start, end, c
         where canonical_identifier='CQC-EDGE'""").fetchall() == [(2,)]
 
 
-@pytest.mark.parametrize('target,current', [('closed',False), ('future',False), ('renewed',True), ('missing',True)])
-def test_decisive_target_lifecycle_requires_independent_evidence(staged, target, current):
-    if target != 'missing':
-        f = facts(staged, 'ods/etr')
-        f.consume(dict(code='RCL',name='Example Trust',legal_start='2027-01-01' if target=='future' else '2010-01-01',
-                       legal_end='' if target=='future' else '2020-01-01'), 'code','ods','organisation','ods')
-        if target == 'renewed':
-            f.consume(dict(code='RCL',name='Example Trust',legal_start='2022-01-01'), 'code','ods','organisation','ods')
-        f.w.flush()
-    f = facts(staged, 'ods/ets')
-    f.consume(dict(code='CLOSED-TARGET-SITE',name='Example Site',operator='RCL'),
-              'code','ods','site','ods'); f.w.flush()
-    resolve(staged); project(staged, DAY, {'requests':[]}); interfaces(staged, 'example'); validate(staged)
-    assert staged.execute("""select l.current_eligible from entity_location l join source_relationship r using(assertion_id)
-        join source_record s on s.source_record_id=r.subject_record_id where s.canonical_identifier='CLOSED-TARGET-SITE'""").fetchall() == [(current,)]
-    assert bool(staged.execute("""select 1 from reference_term t join organisation_record m using(organisation_id)
-        join source_record r on r.source_record_id=m.source_record_id
-        where r.canonical_identifier='RCL' and t.current_eligible""").fetchall()) is current
-
-
 def test_native_ciw_update_format_supersedes_without_losing_precision(staged):
     f = facts(staged, 'ciw/services')
     for name, stamp, provider in [('Alpha old','01/11/2026 19:40','POLD'), ('Zebra new','02/11/2026 20:45','PNEW')]:
@@ -276,35 +257,23 @@ def test_native_instance_conflicts_across_subjects(staged, shared_id):
         join source_relationship r using(assertion_id) where r.native_relationship_id is not null""").fetchall()==[(0 if shared_id else 2,)]
 
 
-def test_adjacent_native_instance_subject_reuse_keeps_both_witnesses(tmp_path):
-    code=bridge.universe(ROOT/'dbt/fixtures',evaluation=DAY)[0]
-    artifact=tmp_path/'ord.json';bridge.write_artifact(artifact,[code],{code:ord_entry(code)})
-    old=tmp_path/'old';build(ROOT/'dbt/fixtures',old,fixtures=True,bridge=artifact,now=NOW)
-    work=tmp_path/'next';work.mkdir()
-    with connect(work/'db') as db:
-        stage(db,ROOT/'dbt/fixtures',work,DAY)
-        entries={'WLS1':ord_entry('WLS1')};ledger=bridge.ledger(list(entries),entries,DAY)
-        f=facts(db,'ods/wlhbsite');bridge.include(f,ledger,entries);f.w.flush()
-        resolve(db);project(db,DAY,ledger);interfaces(db,'next')
-        diff=compare(db,'next',old)
-        assert len(diff['native_instance_conflicts'])==1
-        details,=diff['native_instance_conflict_details'].values()
-        assert len(details['previous'])==len(details['current'])==1
-        assert details['previous'][0]['subject_record_id']!=details['current'][0]['subject_record_id']
-
-
-@pytest.mark.parametrize('product', ['ons/postcodes','ods/npraccur'])
+@pytest.mark.parametrize('product', ['ons/postcodes','ods/npraccur','phs/hospitals'])
 def test_native_schema_rejection_restores_compatible_cache_or_fails_required_core(tmp_path,monkeypatch,product):
+    from ingest import convert
     spec=intake.REGISTRY[product]
     monkeypatch.setattr(intake,'SPECS',(spec,));monkeypatch.setattr(intake,'REQUIRED',{product})
     monkeypatch.setattr(intake,'products_for',lambda _: (product,))
     monkeypatch.setattr(intake,'registry_shape',lambda *args,**kwargs: None)
     monkeypatch.setattr(intake,'measure_source',lambda *args: 1)
-    raw=tmp_path/'raw';(raw/'ons').mkdir(parents=True);(raw/'ods').mkdir()
+    raw=tmp_path/'raw';(raw/'ons').mkdir(parents=True);(raw/'ods').mkdir();(raw/'phs').mkdir()
     def land(*args,**kwargs):
         if product.startswith('ons/'):
             native=tmp_path/'native.csv';native.write_text('pcds\nTN24 0LZ\n')
             build_postcode_parquet(native,raw/'ons/postcodes.parquet')
+        elif product.startswith('phs/'):
+            native=tmp_path/'renamed.csv'
+            native.write_text('HospitalCode,HospitalName,Postcode,HealthBoard\nH1,Hospital,TN24 0LZ,B1\n',encoding='utf-8')
+            convert.convert_phs_hospitals(native,raw/'phs/hospitals.csv')
         else:
             with (raw/'ods/npraccur.csv').open('w',newline='') as out:
                 csv.writer(out).writerow(['Z001','Example']+['']*10)
@@ -315,13 +284,16 @@ def test_native_schema_rejection_restores_compatible_cache_or_fails_required_cor
             db.execute('copy (select * from read_csv(?)) to ? (format parquet)',
                        [str(ROOT/'dbt/fixtures/ons/postcodes.csv'),str(path)])
             count=db.execute('select count(*) from read_parquet(?)',[str(path)]).fetchall()[0][0]
+    elif product.startswith('phs/'):
+        path.write_text('[1,[["hospital_code","H1"],["name","Accepted hospital"]]]\n');count=1
     else:
         path.write_text('[1,[["code","Z001"],["name","Accepted practice"]]]\n');count=1
     previous={'sources':[dict(product=product,state='included',projection_version=intake.version(product),rows=count,
                               last_success_at='2026-12-01T12:00:00Z')]}
     ledger=intake.acquire(None,raw,tmp_path/'projected',previous,cache,DAY)
     assert ledger[product]['state']=='cached' and ledger[product]['last_success_at']=='2026-12-01T12:00:00Z'
-    assert 'doterm' in ledger[product]['failure_detail'] if product.startswith('ons/') else 'identity' in ledger[product]['failure_detail']
+    expected_detail = 'doterm' if product.startswith('ons/') else ('AddressLine1' if product.startswith('phs/') else 'identity')
+    assert expected_detail in ledger[product]['failure_detail']
     with pytest.raises(PipelineError,match='Required products unavailable'):
         intake.acquire(None,raw,tmp_path/'unavailable',{},tmp_path/'no-cache',DAY)
 

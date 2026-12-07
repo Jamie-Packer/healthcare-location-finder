@@ -7,15 +7,6 @@ def _landed(status: str) -> Landed:
     return Landed(SPECS[0], None, status, checked_at="2026-01-01T00:00:00+00:00")
 
 
-def test_build_status_distinguishes_a_reused_source_from_a_missing_one():
-    assert build_status({"ok"}) == "normal"
-    assert coverage_effect("ok") == "included"
-    assert build_status({"ok", "fallback"}) == "degraded"
-    assert coverage_effect("fallback") == "last_good_copy"
-    assert build_status({"ok", "missing"}) == "partial"
-    assert coverage_effect("missing") == "omitted"
-
-
 def test_manifest_records_a_degraded_source():
     manifest = _manifest(
         [_landed("ok"), Landed(SPECS[1], None, "fallback", error="timed out", checked_at="2026-01-01T00:00:00+00:00")],

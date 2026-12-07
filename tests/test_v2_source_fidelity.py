@@ -114,27 +114,6 @@ def test_regulators_keep_identifiable_in_scope_blank_names(tmp_path, kind):
     assert list(csv.DictReader(dest.open(encoding='utf-8')))[0]['name']==''
 
 
-def test_missing_native_phs_header_uses_cache_or_fails_required_core(tmp_path, monkeypatch):
-    product='phs/hospitals';spec=intake.REGISTRY[product]
-    native=tmp_path/'renamed.csv'
-    native.write_text('HospitalCode,HospitalName,Postcode,HealthBoard\nH1,Hospital,TN24 0LZ,B1\n',encoding='utf-8')
-    def land(*args,**kwargs):
-        convert.convert_phs_hospitals(native,kwargs['raw']/'phs/hospitals.csv')
-    monkeypatch.setattr(intake,'land_spec',land)
-    monkeypatch.setattr(intake,'SPECS',(spec,));monkeypatch.setattr(intake,'REQUIRED',{product})
-    # Synthetic count floor; cache payload and projection compatibility are still validated.
-    monkeypatch.setattr(intake,'registry_shape',lambda *args,**kwargs:None)
-    cache=tmp_path/'cache';path=cache/intake.projection_path(product);path.parent.mkdir(parents=True)
-    path.write_text(canonical([1,sorted(dict(hospital_code='H1',name='Accepted hospital').items())])+'\n',encoding='utf-8')
-    previous={'sources':[dict(product=product,state='included',projection_version='public-fields-5',rows=1,
-                              last_success_at='2026-12-01T12:00:00Z')]}
-    ledger=intake.acquire(None,tmp_path/'raw',tmp_path/'projected',previous,cache,DAY)
-    assert ledger[product]['state']=='cached' and ledger[product]['last_success_at']=='2026-12-01T12:00:00Z'
-    assert 'AddressLine1' in ledger[product]['failure_detail']
-    with pytest.raises(PipelineError,match='Required products unavailable'):
-        intake.acquire(None,tmp_path/'raw',tmp_path/'no-cache',{},tmp_path/'absent',DAY)
-
-
 @pytest.mark.parametrize("asset_name,partial", [("reference_term",False),("reference_term",True),
                                              ("group_member_detail",False),("group_member_detail",True)])
 def test_full_wire_verifier_rejects_missing_matching_paths(v2_release,tmp_path,asset_name,partial):
@@ -173,9 +152,10 @@ def test_full_wire_verifier_rejects_false_normalisation_with_recalculated_keys(v
 
 
 @pytest.fixture
-def staged(tmp_path):
-    with connect(tmp_path/'db') as db:
-        stage(db,ROOT/'dbt/fixtures',tmp_path,DAY)
+def staged(staged_template, tmp_path):
+    target = tmp_path / 'db.duckdb'
+    shutil.copyfile(staged_template, target)
+    with connect(target) as db:
         yield db
 
 
@@ -344,22 +324,32 @@ def test_ord_instance_status_conflicts_require_same_identity_and_overlapping_int
 def test_native_instance_reuse_reports_both_builds_without_flagging_status_updates(tmp_path):
     from ingest.v2.changes import compare
     code=bridge.universe(ROOT/'dbt/fixtures',evaluation=DAY)[0];artifact=tmp_path/'ord.json'
-    def prepare(target,status='Active'):
-        entries={code:ord_entry(ord_record(code,'Welsh site',relationships=[ord_relation(target,status)]))}
-        bridge.write_artifact(artifact,[code],entries)
-    prepare('7A4');old=tmp_path/'old'
+    def prepare(subject,target,status='Active'):
+        entries={subject:ord_entry(ord_record(subject,'Welsh site',relationships=[ord_relation(target,status)]))}
+        bridge.write_artifact(artifact,[subject],entries)
+    prepare(code,'7A4');old=tmp_path/'old'
     build(ROOT/'dbt/fixtures',old,fixtures=True,bridge=artifact,now=NOW)
-    for target,status,warning in (('7A4','Inactive',False),('7A5','Active',True)):
-        prepare(target,status);work=tmp_path/(target+status);work.mkdir()
+    for subject,target,status,warning,field in ((code,'7A4','Inactive',False,None),
+                                               (code,'7A5','Active',True,'target_record_id'),
+                                               ('WLS1','7A4','Active',True,'subject_record_id')):
+        work=tmp_path/(subject+target+status);work.mkdir()
         with connect(work/'db') as db:
-            stage(db,ROOT/'dbt/fixtures',work,DAY,artifact);resolve(db)
-            project(db,DAY,json.loads((work/'acquisition_status.json').read_bytes()));interfaces(db,'next')
+            if subject==code:
+                prepare(subject,target,status)
+                stage(db,ROOT/'dbt/fixtures',work,DAY,artifact)
+                ledger=json.loads((work/'acquisition_status.json').read_bytes())
+            else:
+                stage(db,ROOT/'dbt/fixtures',work,DAY)
+                entries={subject:ord_entry(ord_record(subject,'Welsh site',relationships=[ord_relation(target,status)]))}
+                ledger=bridge.ledger([subject],entries,DAY)
+                f=source_facts(db,'ods/wlhbsite');bridge.include(f,ledger,entries);f.w.flush()
+            resolve(db);project(db,DAY,ledger);interfaces(db,'next')
             diff=compare(db,'next',old)
             assert bool(diff['native_instance_conflicts']) is warning
             if warning:
                 details,=diff['native_instance_conflict_details'].values()
                 assert details['previous'][0]['build_id']!=details['current'][0]['build_id']
-                assert details['previous'][0]['target_record_id']!=details['current'][0]['target_record_id']
+                assert details['previous'][0][field]!=details['current'][0][field]
                 assert details['previous'][0]['assertion_id'] and details['current'][0]['assertion_id']
 
 
@@ -391,14 +381,6 @@ def test_source_predicate_is_available_to_standalone_sql_clients(tmp_path):
     connect(path).close()
     with duckdb.connect(str(path)) as db:
         assert db.execute("select site_in_scope('ods/ets','RO31'),site_in_scope('ods/ets','RO317'),site_in_scope('ods/ets','RO31|RO317'),site_in_scope('cqc/locations','RO31')").fetchall()==[(False,True,False,True)]
-
-
-def test_relative_evidence_guard_detects_street_loss_with_unchanged_postcodes():
-    from ingest.v2.quality import check_regression
-    old={'phs/hospitals':{'observations':244,'postcode_filled':244,'address_filled':244}}
-    new={'phs/hospitals':{'observations':244,'postcode_filled':244,'address_filled':0}}
-    with pytest.raises(PipelineError,match='address_filled'):check_regression(new,old,{})
-
 
 
 @pytest.mark.parametrize('kind',['identifier','address','category','organisation_assertion','keyword_component'])

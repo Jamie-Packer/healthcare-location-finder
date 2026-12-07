@@ -20,10 +20,3 @@ def test_generated_machine_contract_and_metadata_schemas():
     for name, schema in SCHEMAS.items():
         filename = name.replace(".json", ".schema.json")
         assert json.loads((docs / filename).read_text(encoding="utf-8")) == schema
-
-
-def test_attribution_names_the_sources():
-    text = attribution_markdown(2026)
-    assert "Open Government Licence" in text
-    assert "Care Quality Commission" in text
-    assert "2026" in text

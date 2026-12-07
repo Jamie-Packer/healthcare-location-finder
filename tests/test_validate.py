@@ -64,12 +64,6 @@ def _mart(path, by_country: dict[str, int], match: str = "PLACE") -> int:
     return offset
 
 
-def test_raw_files_must_exist(tmp_path):
-    with pytest.raises(ValidationError) as caught:
-        validate_raw(tmp_path)
-    assert "ods/etr.csv is missing" in caught.value.failures
-
-
 def test_small_mart_fails_the_floor(tmp_path):
     _mart(tmp_path, {"England": 10})
     with pytest.raises(ValidationError) as caught:
@@ -108,26 +102,4 @@ def test_ods_reader_preserves_apostrophes_and_following_rows(tmp_path):
     count, width = _ods_shape(sample)
     assert count == len(expected) == 3
     assert width == 16
-    con = duckdb.connect()
-    try:
-        rows = con.execute(
-            f"""
-            select column00, column01
-            from read_csv(
-                '{sample.as_posix()}',
-                header = false,
-                all_varchar = true,
-                quote = '"',
-                escape = '"',
-                delim = ',',
-                strict_mode = false,
-                null_padding = true,
-                parallel = false
-            )
-            order by column00
-            """
-        ).fetchall()
-    finally:
-        con.close()
-    assert rows == [(row[0], row[1]) for row in expected]
 

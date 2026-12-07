@@ -22,3 +22,16 @@ def v2_release(tmp_path_factory):
     build(ROOT / "dbt" / "fixtures", out, fixtures=True,
           now=datetime(2026, 12, 2, tzinfo=timezone.utc))
     return out
+
+
+@pytest.fixture(scope="session")
+def staged_template(tmp_path_factory) -> Path:
+    from datetime import date
+
+    from ingest.v2.stage import connect, stage
+
+    root = tmp_path_factory.mktemp("staged_template")
+    db_path = root / "catalogue.duckdb"
+    with connect(db_path) as db:
+        stage(db, ROOT / "dbt" / "fixtures", root, date(2026, 12, 2))
+    return db_path

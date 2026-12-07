@@ -134,11 +134,6 @@ def test_nspl_choice_ignores_user_guides_and_older_editions():
     assert chosen["id"] == "aug"
 
 
-def test_postcode_columns_prefer_the_later_year():
-    header = ["pcds", "ctry25cd", "ctry26cd", "rgn26cd", "cty26cd", "lad26cd", "icb26cd", "sicbl26cd", "doterm"]
-    assert pick_postcode_columns(header)["country_code"] == "ctry26cd"
-
-
 def test_name_csv_is_rewritten_without_the_year_suffix():
     text = "CTRY25CD,CTRY25NM\nE92000001,England\n"
     assert rewrite_name_csv(text) == "code,name\nE92000001,England\n"

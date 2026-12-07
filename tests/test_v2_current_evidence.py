@@ -24,9 +24,10 @@ DAY = date(2026, 12, 2)
 
 
 @pytest.fixture
-def catalogue(tmp_path):
-    with connect(tmp_path / 'catalogue.duckdb') as db:
-        stage(db, ROOT / 'dbt/fixtures', tmp_path, DAY)
+def catalogue(staged_template, tmp_path):
+    target = tmp_path / 'catalogue.duckdb'
+    shutil.copyfile(staged_template, target)
+    with connect(target) as db:
         yield db
 
 
@@ -70,7 +71,7 @@ def test_embedded_current_claim_needs_its_exact_current_assertion(catalogue, mod
         assert db.execute("select count(*) from reference_term where term_text='Supported different name' and current_eligible").fetchall()[0][0] > 0
 
 
-@pytest.mark.parametrize('mode,eligible', [('closed', False), ('fresh_renewal', True), ('stale_active', False),
+@pytest.mark.parametrize('mode,eligible', [('closed', False), ('fresh_renewal', True), ('bulk_renewed', True), ('stale_active', False),
                                         ('preclosure_bulk', False), ('stale_closure', True), ('missing', True),
                                         ('future', False), ('standalone', True), ('undated_closure', False),
                                         ('active_ended_conflict', False)])
@@ -84,6 +85,8 @@ def test_target_lifecycle_uses_fresh_ordered_independent_support(catalogue, mode
         if mode == 'undated_closure': row.update(legal_start=None, legal_end=None, status='Closed')
         if mode == 'active_ended_conflict': row.update(status='Active')
         f.consume(row, 'code', 'ods', 'organisation', 'ods')
+    if mode == 'bulk_renewed':
+        f.consume(dict(code='TEST-TRUST', name='Test Trust', legal_start='2022-01-01'), 'code', 'ods', 'organisation', 'ods')
     if mode == 'preclosure_bulk':
         f.consume(dict(code='TEST-TRUST', name='Test Trust', legal_start='2010-01-01'), 'code', 'ods', 'organisation', 'ods')
     ledger = {'requests': []}

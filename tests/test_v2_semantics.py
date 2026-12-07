@@ -24,11 +24,11 @@ DATE = date(2026, 12, 2)
 
 
 @pytest.fixture
-def stage_db(tmp_path):
-    db = connect(tmp_path/"catalogue.duckdb")
-    stage(db, ROOT/"dbt/fixtures", tmp_path, DATE)
-    yield db
-    db.close()
+def stage_db(staged_template, tmp_path):
+    target = tmp_path / "catalogue.duckdb"
+    shutil.copyfile(staged_template, target)
+    with connect(target) as db:
+        yield db
 
 
 def test_guarded_components_require_coherent_addresses_and_company_identity(stage_db):
@@ -432,11 +432,13 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
             resolve(db)
             project(db,day,json.loads((root/"acquisition_status.json").read_text()))
             validate(db)
-            assert db.execute("""select o.record_state, a.value_text from source_relationship r
+            assert db.execute("""select o.record_state, a.attribute_key, a.value_text from source_relationship r
                 join source_observation o on o.source_observation_id=r.subject_observation_id
                 join source_attribute a on a.source_observation_id=o.source_observation_id
-                where r.native_relationship_id='000828' and a.attribute_key='observation_date_issue'""").fetchall() == [
-                ("active", "unselected_invalid_interval"),
+                where r.native_relationship_id='000828' and a.attribute_key in ('native_date_intervals','observation_date_issue')
+                order by a.attribute_key""").fetchall() == [
+                ("active", "native_date_intervals", bridge.canonical(response["dates"])),
+                ("active", "observation_date_issue", "unselected_invalid_interval"),
             ]
             if elapsed == 28:
                 interfaces(db, "bridge-name-test")
@@ -485,25 +487,6 @@ def test_eligible_bridge_assertion_and_same_source_facts_after_expiry(tmp_path):
     assert facts[0][0]==facts[1][0]
     assert facts[0][1:]==("current","cached_usable",True,"0048")
     assert facts[1][1:]==("unknown","stale",False,"0048")
-
-
-def test_ord_preserves_an_invalid_sibling_on_the_observation(stage_db):
-    facts = Facts(Writer(stage_db), DATE)
-    code = "X00001"
-    dates = [["Operational", "2020-01-01", None], ["Operational", "not-a-date", None]]
-    record = dict(code=code, name="Example organisation", status="Active", record_class="RC1",
-                  roles=[], premises={}, updated=None, dates=dates, relationships=[])
-    requests = {"requests": [{"canonical_identifier": code, "source_edition_id": "example-ord",
-                              "response_sha256": bridge.checksum(record)}]}
-    bridge.include(facts, requests, {code: {"facts": record}})
-    facts.w.flush()
-    assert stage_db.execute("""select record_state, operational_start_date, attribute_key, value_text
-        from source_observation join source_attribute using(source_observation_id)
-        where source_edition_id='example-ord' and attribute_key in ('native_date_intervals','observation_date_issue')
-        order by attribute_key""").fetchall() == [
-        ("active", date(2020, 1, 1), "native_date_intervals", bridge.canonical(dates)),
-        ("active", date(2020, 1, 1), "observation_date_issue", "unselected_invalid_interval"),
-    ]
 
 
 def test_bulk_ods_operator_keeps_invalid_dates_without_current_eligibility(stage_db):
