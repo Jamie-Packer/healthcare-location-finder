@@ -164,6 +164,17 @@ def test_regression_guard_normalises_only_the_intentionally_excluded_routes(ni_r
             select l.* replace ('geography' as association_type, 'postcode_lookup' as geography_basis)
             from entity_location l join source_address a using(source_address_id), range(100)
             where a.postcode_compact like 'BT%' and l.association_type='postcode'""")
+        # The same country was previously supplied by NSPL; the public build
+        # now uses the independent product-country fallback instead.
+        db.execute("""update old_entity_location l set geography_basis='postcode_lookup',
+            source_address_id=(select min(a.source_address_id) from source_address a
+                join location_record m on m.selected_observation_id=a.source_observation_id
+                where m.source_record_id=l.source_record_id and a.postcode_compact like 'BT%'),
+            evidence_observation_id=null where l.geography_basis='product_country'
+            and exists(select 1 from source_address a join location_record m
+                on m.selected_observation_id=a.source_observation_id
+                where m.source_record_id=l.source_record_id and a.postcode_compact like 'BT%')""")
+        assert evidence_metrics(db) == evidence_metrics(db,'old_')
         check_regression(evidence_metrics(db), evidence_metrics(db,'old_'), {})
         # An equally sized loss outside NI must still fail the ordinary gate.
         db.execute("""insert into old_entity_location select l.* from entity_location l
