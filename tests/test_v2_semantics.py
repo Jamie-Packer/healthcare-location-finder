@@ -643,6 +643,10 @@ def test_current_observation_policy_and_complete_pair_preference(stage_db, tmp_p
 
 
 def test_freshness_and_postcode_syntax_are_separate_from_area_lookup(stage_db):
+    # NI is intentionally outside the lookup. Exercise termination with a GB
+    # postcode so historical geography remains covered independently.
+    stage_db.execute("update source_address set postcode_lookup_outcome='terminated' where postcode_compact='TN240LZ'")
+    stage_db.execute("update geo_postcodes set terminated=true where postcode_compact='TN240LZ'")
     resolve(stage_db)
     project(stage_db, DATE, {"requests":[]}, [{"product":"ons/postcodes","state":"cached"}])
     validate(stage_db)
@@ -835,7 +839,7 @@ def test_other_service_address_keeps_the_current_mapping(stage_db):
     stage_db.execute("""update source_address set postcode_lookup_rule='nspl-1',
         postcode_lookup_source_edition_id=(select source_edition_id from source_edition where source_product_id='ons/postcodes'),
         postcode_lookup_outcome='unmatched'
-        where postcode_lookup_outcome='not_attempted' and postcode_compact is not null""")
+        where postcode_lookup_outcome='not_attempted' and postcode_compact is not null and postcode_lookup_rule='nspl-1'""")
     stage_db.execute("""update source_address a set postcode_lookup_outcome=
         case when p.terminated::boolean then 'terminated' else 'current' end
         from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
@@ -1263,7 +1267,8 @@ def test_secondary_postcodes_ignore_blank_lines_and_keep_native_ordinals(stage_d
         where o.source_record_id=? order by ordinal""", [rid]).fetchall() == [(0, "CF10 1AA"), (3, "CF10 2BB")]
     stage_db.execute("""update source_address set postcode_lookup_rule='nspl-1',
         postcode_lookup_source_edition_id=(select source_edition_id from source_edition where source_product_id='ons/postcodes'),
-        postcode_lookup_outcome='unmatched' where postcode_lookup_outcome='not_attempted' and postcode_compact is not null""")
+        postcode_lookup_outcome='unmatched' where postcode_lookup_outcome='not_attempted' and postcode_compact is not null
+        and postcode_lookup_rule='nspl-1'""")
     stage_db.execute("""update source_address a set postcode_lookup_outcome=
         case when p.terminated::boolean then 'terminated' else 'current' end
         from geo_postcodes p where a.postcode_compact=p.postcode_compact""")

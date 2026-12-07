@@ -3,9 +3,14 @@
 from .errors import PipelineError
 from .schema import TABLES, columns, enum_values, references, primary
 from .storage import literal
+from ingest.geography import POSTCODE_POLICY, public_postcodes
 
 # Every query returns offending rows. These checks also run over reimported wire files.
 CHECKS = {
+    "public postcode boundary": f"""select 1 from source_address
+        where postcode_compact is not null and not ({public_postcodes()}) and
+        (postcode_lookup_outcome<>'not_attempted' or postcode_lookup_source_edition_id is not null
+         or postcode_lookup_rule<>'{POSTCODE_POLICY}')""",
     "native identity": """select 1 from source_record where (identity_basis='native') <>
         (native_identifier is not null and canonical_identifier is not null and anchor_record_id is null and derived_identity_key is null)
         or (identity_basis='derived_endpoint' and (anchor_record_id is null or derived_identity_key is null

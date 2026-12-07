@@ -1,5 +1,15 @@
 # Healthcare reference bundle
 
+## Public geography coverage
+
+Public v1 and v2 releases and their recovery caches exclude Northern Ireland NSPL postcode rows and geography derived from them. ONS applies [separate NI reuse terms](https://www.ons.gov.uk/methodology/geography/licences). Register records, their supplied addresses, towns and postcodes, postcode search and exact grouping remain available. Independently published register areas and country assertions retain their own evidence paths. A service's NI postcode does not acquire a council or health area through the NSPL lookup, even when the service comes from a multi-country product.
+
+In v2, an NI address has `postcode_lookup_outcome=not_attempted`, no lookup edition, and `postcode_lookup_rule=nspl-gb-1`. This intentional coverage boundary is distinct from an invalid, unmatched or terminated postcode. Lookup projection `lookup-3` prevents reuse of older lookup caches. No wire columns or enumerations change. Association regression metrics apply this same boundary to both comparison builds, while retaining checks on native evidence, records and all other routes. Older v1 history without source-area provenance loses its NI health-area code, while keeping its identity, names, postcode and dates; new snapshots distinguish source areas. Comparison diagnostics do not repeat excluded historical postcode-to-area mappings.
+
+Great Britain can also have geography gaps when postcodes are absent, invalid, unmatched or terminated. Region and county fields are England-specific; health-area types differ by nation. Towns are source address text, not inferred by NSPL.
+
+The v1 country fallback recognises the native BT postal area without NSPL, preserving its single-country summary. V2 retains independently supplied country and single-country-product assertions; a multi-country record whose only country evidence was NSPL can remain without a country assertion while still being selectable by name, code or postcode.
+
 ## Verify and load a build
 
 The publication contract is **2.0.0**. The [dictionary](data_dictionary.md) and [machine-readable contract](reference_contract.json) define the ordered 20-table inventory, types, keys and versioned reader recipes. The registry in `ingest/v2/schema.py` generates both.

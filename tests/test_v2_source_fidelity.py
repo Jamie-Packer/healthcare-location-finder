@@ -380,7 +380,7 @@ def test_historical_only_edit_has_explicit_current_only_delta(v2_release,tmp_pat
 def refresh_lookup(db):
     db.execute("""update source_address set postcode_lookup_rule='nspl-1',postcode_lookup_outcome='unmatched',
         postcode_lookup_source_edition_id=(select source_edition_id from source_edition where source_product_id='ons/postcodes')
-        where postcode_lookup_outcome='not_attempted' and postcode_compact is not null""")
+        where postcode_lookup_outcome='not_attempted' and postcode_compact is not null and postcode_lookup_rule='nspl-1'""")
     db.execute("""update source_address a set postcode_lookup_outcome=case when p.terminated::boolean then 'terminated' else 'current' end
         from geo_postcodes p where a.postcode_compact=p.postcode_compact""")
 

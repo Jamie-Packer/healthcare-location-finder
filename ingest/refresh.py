@@ -28,6 +28,7 @@ from ingest.contract import SCHEMA_VERSION, contract_sha256
 from ingest.convert import OUTPUT_FIELDS
 from ingest.download import RAW, discover_spec, http_session, land_spec, prepare_cqc_file, prepare_nspl
 from ingest.history import export_history, restore_history
+from ingest.geography import ONS_LICENCE, write_public_postcodes
 from ingest.registry import OGL, SPECS, SourceSpec, cache_members
 from ingest.sources import CQC_ACTIVE, CQC_DEACTIVATED, NSPL_KEY, RemoteFile, identity_unchanged
 from ingest.validate import (
@@ -329,7 +330,14 @@ def _write_cache(dest: Path, included_keys: set[str] | None = None) -> None:
             path = RAW / relative
             if path.exists() and path.stat().st_size > 0:
                 name = relative.replace("\\", "/")
-                if fields := V1_CACHE_COLUMNS.get(name):
+                if name == "ons/postcodes.parquet":
+                    from tempfile import TemporaryDirectory
+
+                    with TemporaryDirectory(prefix="postcode-cache-", dir=dest.parent) as temporary:
+                        public = Path(temporary) / "postcodes.parquet"
+                        write_public_postcodes(path, public)
+                        archive.write(public, name)
+                elif fields := V1_CACHE_COLUMNS.get(name):
                     # Shared converters retain additional v2 evidence. The v1
                     # recovery cache keeps its original public column boundary.
                     from io import TextIOWrapper
@@ -399,7 +407,7 @@ def _source_record(item: Landed) -> dict:
         "key": item.spec.key,
         "nation": item.spec.nation,
         "publisher": item.spec.publisher,
-        "licence": OGL,
+        "licence": ONS_LICENCE if item.spec.kind == "nspl" else OGL,
         "url": remote.url if remote else None,
         "publisher_date": remote.publisher_date if remote else None,
         "edition": remote.edition if remote else None,

@@ -12,9 +12,11 @@ Search by organisation, location name, area, postcode or qualified code. Service
 | Wales | NHS England health-board and GP practice reports and Care Inspectorate Wales adult services |
 | Scotland | Public Health Scotland hospitals, GP practices and area lookups, plus selected Care Inspectorate adult services |
 | Northern Ireland | NHS England organisation and GP practice reports, RQIA registered services and the maintained HSC hospital list |
-| UK postcode geography | Office for National Statistics National Statistics Postcode Lookup and area names |
+| Great Britain postcode geography | Office for National Statistics National Statistics Postcode Lookup and area names |
 
 The maintained Northern Ireland hospital list represents its reviewed entries. Independent Welsh and Scottish hospital registers are outside the current acquisition profile. The build carries coverage, retained history, edition dates and optional lookup outcomes. Until a Welsh site has usable relationship evidence, its operator is unknown.
+
+Northern Ireland records retain their source addresses, towns, postcodes and postcode search. Public downloads and recovery caches exclude NI NSPL rows and derived geography under its separate reuse terms. Country and independently published register areas remain available. See [geography coverage](docs/reference_bundle.md#public-geography-coverage).
 
 ## Run locally
 

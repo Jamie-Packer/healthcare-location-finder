@@ -14,6 +14,7 @@ from pathlib import Path
 import duckdb
 
 from ingest.contract import ENTITY_CHANGES, IDENTITY_CHANGES
+from ingest.geography import public_postcodes
 
 _NATIVE = """
 select
@@ -106,6 +107,15 @@ def write_comparison(current: Path, previous: Path | None, dest: Path) -> dict:
     previous_link = _sql_path(previous / "entity_site.parquet")
     connection = duckdb.connect()
     try:
+        # Legacy minimal comparison files may lack geography provenance. Full
+        # v1 releases must not repeat excluded mappings in removal diagnostics.
+        link_fields = {r[0] for r in connection.execute(f"describe select * from read_parquet('{previous_link}')").fetchall()}
+        location_fields = {r[0] for r in connection.execute(f"describe select * from read_parquet('{previous_location}')").fetchall()}
+        public_memberships = ""
+        if 'membership_source' in link_fields and 'postcode' in location_fields:
+            public_memberships = f"""where not (coalesce(links.membership_source='ons_postcode',false) and exists (
+                select 1 from read_parquet('{previous_location}') old_site
+                where old_site.location_id=links.location_id and not ({public_postcodes('old_site.postcode')})))"""
         connection.execute(
             f"""
             create temporary table current_ids as
@@ -257,6 +267,7 @@ def write_comparison(current: Path, previous: Path | None, dest: Path) -> dict:
                 from read_parquet('{previous_link}') as links
                 left join rekeyed
                     on links.location_id = rekeyed.previous_location_id
+                {public_memberships}
             )
             select
                 'site' as record_type,

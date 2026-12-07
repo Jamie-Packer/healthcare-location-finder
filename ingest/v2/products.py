@@ -38,7 +38,7 @@ LOOKUP_FIELDS = {
        for code in ("CTRY", "CTY", "RGN", "LAD", "ICB", "SICBL")},
 }
 PROJECTION_VERSION = "public-fields-5"
-LOOKUP_VERSION = "lookup-2"
+LOOKUP_VERSION = "lookup-3"
 PROVIDER_FIELDS = {"provider_name","provider_type","provider_urn","provider_id","company_number",
                    "charity_number","provider_registered_on","provider_address_1","provider_address_2","provider_address_3",
                    "provider_town","provider_postcode","provider_ownership"}

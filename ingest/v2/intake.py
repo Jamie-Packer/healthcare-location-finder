@@ -10,6 +10,7 @@ import duckdb
 from ingest.download import land_spec, prepare_cqc_file, prepare_nspl
 from ingest.registry import SPECS
 from ingest.sources import CQC_DEACTIVATED
+from ingest.geography import ONS_LICENCE
 from ingest.validate import ValidationError, measure_source, within_band
 from .errors import PipelineError, failure_detail
 from .package import checked_asset, verify_cache
@@ -142,7 +143,7 @@ def land(session, spec, raw, projected, prior, today, overrides=None):
         rows[product] = dict(state="included", source_key=spec.key, raw_rows=count, last_success_at=now,
                              checked_at=now, failure_reason=None, source_url=public_locator(item.url),
                              upstream_sha256=item.raw_sha256 or item.sha256, upstream_bytes=item.raw_bytes or item.size,
-                             publisher=spec.publisher, licence_url=OGL,
+                             publisher=spec.publisher, licence_url=ONS_LICENCE if spec.kind == "nspl" else OGL,
                              published_date=item.publisher_date, upstream_edition=item.edition,
                              last_modified=item.last_modified, projection_version=version(product),
                              band_override=bool(product in overrides), override_reason=overrides.get(product))
@@ -176,7 +177,8 @@ def acquire(session, raw, projected, previous, last_good, today, *, overrides=No
                     "source_key":spec.key,"checked_at":checked,"failure_reason":type(exc).__name__,
                     "failure_detail":f"{p}: {failure_detail(exc)}",
                     "band_override":False,"override_reason":None,
-                    "projection_version":version(p),"publisher":spec.publisher,"licence_url":OGL,
+                    "projection_version":version(p),"publisher":spec.publisher,
+                    "licence_url":ONS_LICENCE if spec.kind == "nspl" else OGL,
                 }
                 print(f"{p}: {ledger[p]['state']} ({failure_detail(exc)})", flush=True)
     if diagnostics:

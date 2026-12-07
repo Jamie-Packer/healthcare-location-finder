@@ -3,6 +3,7 @@
 from collections import Counter
 import csv
 from shutil import copyfile
+from ingest.geography import POSTCODE_POLICY
 
 from .identity import calendar, canonical, checksum, identifier, key, normalise, postcode
 from .products import PROVIDER_FIELDS, PROJECTION_VERSION, SEEDS, properties, read_projection, project_file, source_field
@@ -228,7 +229,7 @@ class Facts:
                        source_observation_id=oid,source_field=path,address_role=kind,ordinal=ordinal,
                        **address,postcode_compact=compact,postcode_status=pc_state,
                        postcode_lookup_outcome="not_attempted" if compact else pc_state,
-                       postcode_lookup_rule="nspl-1")
+                       postcode_lookup_rule=POSTCODE_POLICY if compact and compact.startswith('BT') else "nspl-1")
         for path,name,ordinal,typ,value in attrs:
             self.w.add("source_attribute",source_attribute_id=key("st1",oid,path,str(ordinal)),
                        source_observation_id=oid,source_field=path,attribute_key=name,ordinal=ordinal,value_type=typ,

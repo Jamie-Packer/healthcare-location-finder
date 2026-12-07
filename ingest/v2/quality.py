@@ -1,6 +1,7 @@
 """Relative evidence-loss guards against the accepted compatible catalogue."""
 
 from ingest.validate import within_band
+from ingest.geography import public_postcodes
 from .errors import PipelineError
 
 
@@ -40,6 +41,8 @@ def evidence_metrics(db, prefix=""):
             join {prefix}source_observation o using(source_observation_id)
             join {prefix}source_edition e using(source_edition_id) group by 1,2,3""").fetchall():
         result.setdefault(product, {})[f"identifiers/{system}/{role}"] = count
+    # Use the same public geography boundary on both comparison sides. Native
+    # evidence and all other association routes retain their ordinary guards.
     for product, kind, count in db.execute(f"""select e.source_product_id,l.association_type || '/' || l.relation_kind,count(*)
             from {prefix}entity_location l
             left join {prefix}source_relationship r using(assertion_id)
@@ -47,7 +50,9 @@ def evidence_metrics(db, prefix=""):
             join {prefix}source_observation o on o.source_observation_id=coalesce(
                 l.evidence_observation_id,r.subject_observation_id,a.source_observation_id)
             join {prefix}source_edition e on e.source_edition_id=o.source_edition_id
-            where l.association_type<>'self' group by 1,2""").fetchall():
+            where l.association_type<>'self'
+            and not (coalesce(l.geography_basis='postcode_lookup',false)
+                     and not ({public_postcodes('a.postcode_compact')})) group by 1,2""").fetchall():
         result.setdefault(product, {})["associations/" + kind] = count
     return result
 

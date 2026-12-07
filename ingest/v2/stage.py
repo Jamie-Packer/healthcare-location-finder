@@ -5,6 +5,7 @@ import shutil
 import duckdb
 
 from ingest.download import sha256_file
+from ingest.geography import ONS_LICENCE, POSTCODE_POLICY, public_postcodes
 from . import schema
 from .identity import calendar, key, normalise, SITE_IN_SCOPE_SQL, identifier, postcode
 from .products import LOOKUPS, LOOKUP_FIELDS, LOOKUP_VERSION, PRODUCTS, projection_path
@@ -37,7 +38,8 @@ def geography(db, root, cache, facts, projected, acquisitions):
         source = (f"read_parquet({literal(path)})" if path.suffix == ".parquet" else
                   f"read_csv({literal(path)},all_varchar=true,header=true)")
         fields = LOOKUP_FIELDS[name]
-        db.execute(f"create table geo_{table} as select {fields} from {source}")
+        boundary = f" where {public_postcodes()}" if table == "postcodes" else ""
+        db.execute(f"create table geo_{table} as select {fields} from {source}{boundary}")
         dest = cache / (name+".parquet")
         dest.parent.mkdir(parents=True,exist_ok=True)
         db.execute(f"copy (select * from geo_{table} order by all) to {literal(dest)} (format parquet)")
@@ -50,14 +52,19 @@ def geography(db, root, cache, facts, projected, acquisitions):
         facts.w.add("source_edition",source_edition_id=eid,source_product_id=name,projection_version=LOOKUP_VERSION,
                     publisher="Public Health Scotland" if name.startswith("phs") else "Office for National Statistics",
                     content_sha256=digest,source_format="parquet", source_url=metadata.get("source_url"),
-                    licence_url=metadata.get("licence_url"), published_date=calendar(metadata.get("published_date")))
+                    licence_url=ONS_LICENCE if name.startswith("ons/") else metadata.get("licence_url"),
+                    published_date=calendar(metadata.get("published_date")))
         facts.coverage.append({**metadata, "product":name,"sha256":digest,"state":metadata.get("state","included"),
+                               "licence_url":ONS_LICENCE if name.startswith("ons/") else metadata.get("licence_url"),
                                "projection_version":LOOKUP_VERSION,
                                "rows":db.execute(f"select count(*) from geo_{table}").fetchall()[0][0]})
         if table == "postcodes":
-            db.execute("""update source_address set postcode_lookup_rule='nspl-1',
+            db.execute(f"""update source_address set postcode_lookup_rule='nspl-1',
                        postcode_lookup_source_edition_id=?,postcode_lookup_outcome='unmatched'
-                       where postcode_compact is not null""",[eid])
+                       where postcode_compact is not null and {public_postcodes()}""",[eid])
+            db.execute(f"""update source_address set postcode_lookup_rule=?,
+                       postcode_lookup_source_edition_id=null,postcode_lookup_outcome='not_attempted'
+                       where postcode_compact is not null and not ({public_postcodes()})""", [POSTCODE_POLICY])
             db.execute("""update source_address a set postcode_lookup_outcome=
                        case when p.terminated::boolean then 'terminated' else 'current' end
                        from geo_postcodes p where a.postcode_compact=p.postcode_compact""")

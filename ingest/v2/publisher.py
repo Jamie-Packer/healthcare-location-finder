@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from ingest.channel import build_id
 from ingest.download import sha256_file
+from ingest.geography import POSTCODE_POLICY
 from .errors import PipelineError
 from .changes import compare
 from .identity import calendar, checksum
@@ -44,7 +45,8 @@ def metadata(work,build,now,enable_address,scope,ledger,checked=False):
     from .eligibility import POLICY
 
     rules=dict(grouping="location-grouping-1",preference=SITE_RULE,organisation=ORG_RULE,
-               org_name_address_enabled=enable_address,relationships=POLICY,native="fact-set-2")
+               org_name_address_enabled=enable_address,relationships=POLICY,native="fact-set-2",
+               postcode_coverage=POSTCODE_POLICY)
     if scope == "full":
         for item in coverage:
             if item["state"] != "omitted":

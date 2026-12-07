@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
+from ingest.geography import public_postcodes
 
 SNAPSHOT = "snap_location"
 REQUIRED = {
@@ -24,7 +25,20 @@ ADDED = {
     "regulator_id": "VARCHAR",
     "country_name": "VARCHAR",
     "health_area_code": "VARCHAR",
+    "health_area_source": "VARCHAR",
 }
+
+
+def _public_geography(connection):
+    # Older snapshots lack the provenance needed to retain a BT area mapping.
+    # Native source-area assertions stay available when explicitly identified.
+    present = {r[0] for r in connection.execute(f"describe {SNAPSHOT}").fetchall()}
+    for name in ('health_area_code', 'health_area_source'):
+        if name not in present:
+            connection.execute(f"alter table {SNAPSHOT} add column {name} VARCHAR")
+    connection.execute(f"""update {SNAPSHOT} set health_area_code=null
+        where not ({public_postcodes('postcode')})
+        and coalesce(health_area_source,'')<>'source_record'""")
 
 
 def _sql_path(path: Path) -> str:
@@ -55,6 +69,7 @@ def restore_history(database: Path, history: Path) -> bool:
         for name, kind in ADDED.items():
             if name not in present:
                 connection.execute(f"alter table {SNAPSHOT} add column {name} {kind}")
+        _public_geography(connection)
         present = {row[0] for row in connection.execute(f"describe {SNAPSHOT}").fetchall()}
         if "nhs_code" in present and "ods_code" in present:
             connection.execute(
@@ -76,6 +91,7 @@ def export_history(database: Path, dest: Path) -> None:
         tables = {row[0] for row in connection.execute("show tables").fetchall()}
         if SNAPSHOT not in tables:
             raise RuntimeError(f"{SNAPSHOT} was not created")
+        _public_geography(connection)
         connection.execute(
             f"copy (select * from {SNAPSHOT}) to '{_sql_path(dest)}' (format parquet)"
         )

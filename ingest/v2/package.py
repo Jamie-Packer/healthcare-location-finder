@@ -8,10 +8,12 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import zipfile
+import duckdb
 
 from ingest.channel import SHA256, release_tag
 from ingest.contract import attribution_markdown
 from ingest.download import sha256_file
+from ingest.geography import POSTCODE_POLICY, public_postcodes
 from .errors import PipelineError
 from .checks import reject, validate
 from .metadata_schema import verify_json
@@ -79,7 +81,8 @@ def export(db, work, out, manifest, diff):
     shutil.copyfile(work/"acquisition_status.json", out/"acquisition_status.json")
     (out/"data_dictionary.md").write_text(dictionary(), encoding="utf-8")
     (out/"ATTRIBUTION.md").write_text(attribution_markdown(int(manifest["built_at"][:4])), encoding="utf-8")
-    (out/"coverage.md").write_text("# Source coverage\n\n" + "\n".join(
+    from ingest.geography import POSTCODE_COVERAGE
+    (out/"coverage.md").write_text("# Source coverage\n\n" + POSTCODE_COVERAGE + "\n\n" + "\n".join(
         f"- {p['product']}: {p['state']}, {p['rows']:,} rows." for p in manifest["sources"]
     ) + "\n\nOptional organisation data availability: " + manifest["enrichment_state"] + ".\n"
       + "\n".join(f"- {reason}" for reason in manifest.get("degradation_reasons", [])) + "\n", encoding="utf-8")
@@ -171,6 +174,12 @@ def verify_cache(path, manifest, output=None):
                 with archive.open(name) as stream:
                     if hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
                         raise PipelineError(f"Invalid source cache member hash: {name}")
+            if name == 'ons/postcodes.parquet' and manifest.get('rule_versions', {}).get('postcode_coverage') == POSTCODE_POLICY:
+                with TemporaryDirectory(prefix='postcode-check-') as temporary:
+                    member = Path(archive.extract(name, temporary))
+                    with duckdb.connect() as db:
+                        reject(db, 'public postcode cache boundary',
+                               f"select 1 from read_parquet({literal(member)}) where not ({public_postcodes()})")
 
 
 def verify(directory):

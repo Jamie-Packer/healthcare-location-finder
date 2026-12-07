@@ -1,7 +1,15 @@
-with sites as (
+with inputs as (
     select * from {{ ref('int_england_sites') }}
     union all
     select * from {{ ref('int_other_sites') }}
+),
+
+sites as (
+    -- BT is the NI postal area, independently of an NSPL assignment. Keep
+    -- the v1 country fallback from mislabelling multi-country ODS sites.
+    select * replace (case when regexp_full_match(postcode_compact, 'BT[0-9]{1,2}[0-9][A-Z]{2}')
+        then 'Northern Ireland' else country_fallback end as country_fallback)
+    from inputs
 ),
 
 placed as (

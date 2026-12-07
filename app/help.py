@@ -56,7 +56,7 @@ st.markdown("""
 | Wales | NHS health board sites and GP practices from ODS, plus adult care services from Care Inspectorate Wales. |
 | Scotland | NHS hospitals and GP practices from Public Health Scotland, plus regulated adult services from the Care Inspectorate. |
 | Northern Ireland | GP practices from ODS, regulated services from RQIA and a maintained HSC hospital list. |
-| Geography | Office for National Statistics postcode and area lookups, plus area information from the source registers where available. |
+| Geography | Great Britain postcode geography from the Office for National Statistics, plus independently published register areas where available. |
 
 Coverage varies by register. In particular, the catalogue does not have a comprehensive register of
 independent hospitals and clinics in Wales and Scotland, Welsh GP branch surgeries or the Northern Ireland
@@ -65,6 +65,13 @@ typically service offices or bases. Independent dental-treatment sites registere
 
 Area filters can follow a record's postcode or a published register area. In England, the county of Kent
 and the Kent and Medway health area cover different places. Source records show which area was used.
+
+Northern Ireland postcode lookup data is excluded from public downloads and recovery caches because
+it has separate reuse terms. NI services, their source addresses, towns and postcodes, and postcode
+search remain available. Council and health-area filters derived only from that lookup are unavailable;
+independently published register areas and country information remain. The lookup is shown as
+**not attempted**, so this gap does not imply that an NI postcode is invalid, unmatched or terminated.
+Missing or unmatched postcodes can also leave gaps in geography elsewhere in the UK.
 """)
 
 st.header("Source dates and older records")

@@ -206,6 +206,8 @@ def _header(path: Path) -> list[str]:
 
 
 def build_postcode_parquet(extracted: Path, parquet: Path) -> None:
+    from ingest.geography import public_postcodes
+
     header = _header(extracted)
     lookup = {name.lower(): name for name in header}
     if missing := {"pcds", "doterm"} - lookup.keys():
@@ -236,6 +238,7 @@ def build_postcode_parquet(extracted: Path, parquet: Path) -> None:
                 delim = ','
             )
             where \"{lookup['pcds']}\" is not null and \"{lookup['pcds']}\" <> ''
+              and {public_postcodes('"' + lookup['pcds'] + '"')}
             qualify row_number() over (
                 partition by upper(replace(\"{lookup['pcds']}\", ' ', ''))
                 order by {order}
