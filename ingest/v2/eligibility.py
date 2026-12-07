@@ -2,7 +2,7 @@
 
 from .storage import literal
 
-POLICY = "relationship-current-2"
+POLICY = "relationship-current-3"
 
 
 def observation_eligibility(db, evaluation):
@@ -19,21 +19,60 @@ def observation_eligibility(db, evaluation):
                 and ended.registration_start_date=o.registration_start_date
                 and ended.registration_end_date<= {day}
                 and ended.registration_end_date>=ended.registration_start_date))""")
+    db.execute("create table if not exists bridge_age(edition varchar,freshness varchar)")
+    organisation_observation_eligibility(db, evaluation)
+
+
+def freshness_context(db, ledger, sources=()):
+    """Use the same accepted freshness inputs in projection and wire checking."""
+    db.execute("create or replace table bridge_age(edition varchar,freshness varchar)")
+    ages = [(r['source_edition_id'], r['freshness_state']) for r in ledger['requests'] if r['source_edition_id']]
+    if ages:
+        db.executemany("insert into bridge_age values (?,?)", ages)
+    db.execute("create or replace table product_freshness(product varchar, freshness varchar)")
+    if sources:
+        db.executemany("insert into product_freshness values (?,?)", [
+            (s['product'], 'maintained_snapshot' if s['product'].startswith('maintained/') else
+             'cached_usable' if s['state'] == 'cached' else 'fresh' if s.get('checked_at') else 'unknown')
+            for s in sources])
+    db.execute("""insert into product_freshness select 'maintained/ni_hsc_hospitals','maintained_snapshot'
+        where not exists(select 1 from product_freshness where product='maintained/ni_hsc_hospitals')""")
+
+
+def organisation_observation_eligibility(db, evaluation):
+    day = "date " + literal(evaluation)
+    db.execute("""create or replace view fresh_independent_organisations as
+        select o.*,coalesce(o.source_updated_date,e.effective_date) comparable_date,
+            case when o.operational_start_date is not null or o.operational_end_date is not null
+                 then o.operational_start_date else o.legal_start_date end applicable_start,
+            case when o.operational_start_date is not null or o.operational_end_date is not null
+                 then o.operational_end_date else o.legal_end_date end applicable_end
+        from source_observation o join source_edition e using(source_edition_id)
+        where o.record_kind='organisation' and o.observation_origin='independent_record'
+        and not exists(select 1 from bridge_age b where b.edition=o.source_edition_id and b.freshness='stale')""")
     # Only an independently observed organisation can contradict an endpoint.
     # An archived service's embedded provider is not a closure of that provider.
     # Independently supported renewal remains eligible; unknown/missing targets
     # and unrelated earlier registrations do not veto owner-supplied assertions.
     db.execute(f"""create or replace view contradicted_organisation_targets as
-        select distinct t.source_record_id from source_observation t
-        where t.record_kind='organisation' and t.observation_origin='independent_record'
-          and (t.record_state='inactive' and (
-                coalesce(t.operational_end_date,t.legal_end_date)<= {day}
+        select distinct t.source_record_id from fresh_independent_organisations t
+        where ((t.record_state='inactive' or exists(select 1 from source_attribute a
+                    where a.source_observation_id=t.source_observation_id and a.attribute_key='observation_date_issue'
+                    and a.value_text='status_date_conflict')) and (
+                t.applicable_end<= {day}
                 or upper(t.native_status) in ('CLOSED','INACTIVE','CANCELLED','DEACTIVATED','ARCHIVED'))
             or exists(select 1 from source_attribute a where a.source_observation_id=t.source_observation_id
                       and a.attribute_key='observation_date_issue' and a.value_text='not_yet_effective'))
-          and not exists(select 1 from source_observation active where active.source_record_id=t.source_record_id
-              and active.record_kind='organisation' and active.observation_origin='independent_record'
-              and active.record_state='active')""")
+          and not exists(select 1 from fresh_independent_organisations active
+              where active.source_record_id=t.source_record_id and active.record_state='active'
+              and not exists(select 1 from source_attribute a where a.source_observation_id=active.source_observation_id
+                  and a.attribute_key='observation_date_issue')
+              and (active.applicable_start is null or active.applicable_start<= {day})
+              and (active.applicable_end is null or active.applicable_end> {day})
+              and (active.applicable_start>t.applicable_end
+                   or (active.applicable_start is null
+                       and active.comparable_date>t.comparable_date
+                       and active.comparable_date>coalesce(t.applicable_end,t.comparable_date))))""")
 
 # A declared single-valued slot can supersede a prior value or become blank.
 # Strictly older dated values yield to the latest comparable date. Undated
@@ -61,11 +100,23 @@ def current_organisations(db, ledger):
              if r["source_edition_id"] and r["freshness_state"] == "stale"]
     if stale:
         db.executemany("insert into stale_organisation_editions values (?)", stale)
+    db.execute("""create view current_organisation_observations as
+        with dated as (select o.*,e.source_product_id,
+            coalesce(o.source_updated_date,e.effective_date) comparable_date,
+            max(coalesce(o.source_updated_date,e.effective_date)) filter(where o.record_state='active')
+                over(partition by o.source_record_id,e.source_product_id) latest
+            from source_observation o join source_edition e using(source_edition_id)
+            where o.record_kind='organisation')
+        select o.source_observation_id,o.source_record_id from dated o
+        where o.record_state='active' and (o.comparable_date is null or o.comparable_date=o.latest)
+          and not exists(select 1 from stale_organisation_editions s where s.edition=o.source_edition_id)
+          and not exists(select 1 from contradicted_organisation_targets t where t.source_record_id=o.source_record_id)
+          and (o.observation_origin='independent_record' or exists(
+              select 1 from linked_assertions r where r.target_observation_id=o.source_observation_id
+              and r.evaluated_state='current'))""")
     db.execute("""create view current_organisations as
         select distinct m.organisation_id from organisation_record m
-        join source_observation o using(source_record_id)
-        where o.record_kind='organisation' and o.record_state='active'
-          and not exists(select 1 from stale_organisation_editions s where s.edition=o.source_edition_id)
+        join current_organisation_observations o using(source_record_id)
         union select distinct e.organisation_id from organisation_record e
         join source_relationship r on r.target_record_id=e.source_record_id
         join entity_location l using(assertion_id) where l.current_eligible""")
@@ -150,3 +201,22 @@ def linked_assertions(db, evaluation):
             when 'explicit_ended' then 'historical' when 'not_yet_effective' then 'future'
             when 'no_current_evidence' then 'unknown' else 'current' end evaluated_state
         from evaluated""")
+
+
+def verify_relationship_eligibility(db):
+    """Recompute dispositions from canonical facts, including omitted routes."""
+    from .checks import reject
+
+    reject(db, 'canonical relationship eligibility', f"""with expected as (
+        select distinct 'org:'||m.organisation_id entity_id,r.gid location_group_id,
+            r.subject_record_id source_record_id,r.assertion_id,r.interpretation_kind relation_kind,
+            {literal(POLICY)} derivation_rule,r.evaluated_state association_state,r.basis eligibility_basis,
+            r.evaluated_state='current' current_eligible,r.freshness freshness_state
+        from linked_assertions r join organisation_record m on m.source_record_id=r.target_record_id
+        where r.interpretation_kind<>'geography_of_source_record'
+    ), actual as (
+        select entity_id,location_group_id,source_record_id,assertion_id,relation_kind,derivation_rule,
+            association_state,eligibility_basis,current_eligible,freshness_state
+        from entity_location where association_type='organisation_assertion'
+    ) (select * from expected except all select * from actual)
+      union all (select * from actual except all select * from expected)""")

@@ -128,7 +128,9 @@ def build(raw,out,fixtures=False,previous=None,v1=None,bridge=None,enable_addres
             m["evidence_metrics"] = evidence_metrics(db)
             if diff["comparison_kind"] == "adjacent_v2":
                 check_regression(m["evidence_metrics"], evidence_metrics(db, "old_"), overrides or {},
-                                 {r["product"] for r in m["sources"] if r["state"] == "omitted"})
+                                 {r["product"] for r in m["sources"] if r["state"] == "omitted"},
+                                 optional_degraded=any(r["freshness_state"] == "stale" or not r["source_edition_id"]
+                                                       for r in ledger["requests"]))
             if diff["comparison_kind"] == "incompatible_baseline" and (comparison_root/"manifest.json").is_file():
                 m["previous_contract_sha256"] = json.loads((comparison_root/"manifest.json").read_text())["contract_sha256"]
             m["derived_state_fingerprint"]=db.execute("""select sha256(string_agg(to_json(row(entity_location_id,

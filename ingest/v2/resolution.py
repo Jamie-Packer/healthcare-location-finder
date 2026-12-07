@@ -1,16 +1,18 @@
 """Resolve direct supported edges, then assign exact selectable groups."""
 
 from collections import defaultdict
+import csv
 from itertools import combinations
+from pathlib import Path
 
 from .identity import canonical, key, members, normalise
 from .relational import selection_stages
 from .storage import Writer, rows
 
-ORG_RULE = "org-conformance-2"
-SITE_RULE = "site-preference-2"
+ORG_RULE = "org-conformance-3"
+SITE_RULE = "site-preference-3"
 GROUP_RULE = "location-grouping-1"
-CONFLICT_RULE = "qualified-identifier-conflicts-1"
+CONFLICT_RULE = "qualified-identifier-conflicts-2"
 LEGACY_NHS_RULE = "cqc-ods-public-provider-2"
 
 
@@ -53,12 +55,20 @@ def organisations(db,w,enable_address):
     org = {r["rid"]:r for r in rows(db,"select * from organisation_profiles")}
     legal = defaultdict(lambda:defaultdict(set))
     evidence = defaultdict(list)
+    # Reviewed exclusions qualify a particular native claim, not name equality.
+    with Path(__file__).with_name('company_identity_exclusions.csv').open(encoding='utf-8', newline='') as stream:
+        exclusions = {(r['record_namespace'], r['native_identifier'], normalise(r['observed_name']),
+                       r['company_number']) for r in csv.DictReader(stream)}
+    blocked = set()
     for r in rows(db,"""select distinct o.rid,i.identifier_canonical code,i.source_identifier_id claim
+          ,o.ns,o.label,o.code native_code
           from source_identifier i join organisation_observations o on o.oid=i.source_observation_id
           where o.state='active' and i.identifier_system='uk_companies_house'
           and i.identifier_canonical is not null"""):
         legal[r["rid"]][r["code"]].add(r["claim"])
         evidence[r["code"]].append((r["rid"],r["claim"]))
+        if (r['ns'], r['native_code'], normalise(r['label']), r['code']) in exclusions:
+            blocked.add((r['rid'], r['code']))
     crosswalk_grain = set()
     observed_grains = defaultdict(set)
     grain_observations = defaultdict(set)
@@ -137,14 +147,19 @@ def organisations(db,w,enable_address):
                          "conflicting_identifier" if company_conflict else "incompatible_grain" if not compatible
                          else "insufficient_evidence",
                          LEGACY_NHS_RULE,claims)
-    for bucket in evidence.values():
+    for company, bucket in evidence.items():
         by_owner=defaultdict(list)
         for r,c in bucket:
             by_owner[r].append(c)
         for a,b in combinations(sorted(by_owner),2):
             claims = [(s,"identity_claim","source_identifier",c)
                       for s,r in (("left",a),("right",b)) for c in by_owner[r]]
-            if grain(org[a]) == grain(org[b]) == "legal_provider":
+            ownership_conflict = (a, company) in blocked or (b, company) in blocked
+            if ownership_conflict:
+                claims.extend((s,'conflicting_claim','source_name',p['nid'])
+                              for s,p in (('left',org[a]),('right',org[b])) if p['nid'])
+                decision(w,'organisation_identity_link',a,b,None,'withheld','conflicting_identifier',CONFLICT_RULE,claims)
+            elif grain(org[a]) == grain(org[b]) == "legal_provider":
                 propose(0,a,b,"qualified_identifier",claims)
             else:
                 claims.extend(grain_evidence(a, "left") + grain_evidence(b, "right"))
@@ -206,6 +221,8 @@ def organisations(db,w,enable_address):
             public={org[r]["code"] for r in group if org[r]["ns"]=="ods" and grain(org[r]) in ("public_nhs","statutory_other","operational_provider")}
             grains={grain(org[r]) for r in group} - {"unknown"}
             components[proposed.root(group[0])]=(group, len(companies)>1 or len(public)>1 or len(grains)>1
+                                               or any((r,c) in blocked and any(c in legal[other] for other in group if other!=r)
+                                                      for r in group for c in legal[r])
                                                or any(len(observed_grains[r])>1 for r in group))
         for a,b,reason,claims in sorted(level,key=canonical):
             marker=(min(a,b),max(a,b),reason,canonical(claims))
@@ -304,11 +321,14 @@ def locations(db,w,orgs,nhs_crosswalks):
                 "ambiguous_target" if ambiguous else "incompatible_grain" if not compatible else "insufficient_evidence")
             evidence=[("left","identity_claim","source_identifier",link["target_claim"]),
                       ("right","identity_claim","source_identifier",link["claim"])]
+            evidence.extend((s,"chosen_address","source_address",sites[r]["aid"])
+                            for s,r in (("left",a),("right",b)) if sites[r]["aid"])
+            if direct and sites[a]["pc"] and sites[b]["pc"] and not same_premises:
+                evidence.extend((s,"conflicting_claim","source_address",sites[r]["aid"])
+                                for s,r in (("left",a),("right",b)) if sites[r]["aid"])
             if not direct:
                 evidence.extend((s,"supporting_assertion","source_relationship",claim)
                                 for s,r in (("left",a),("right",b)) for claim in parent_claims[r])
-                evidence.extend((s,"chosen_address","source_address",sites[r]["aid"])
-                                for s,r in (("left",a),("right",b)) if sites[r]["aid"])
             decision(w,"location_identity_link",a,b,None,"accepted" if accepted else "ambiguous" if ambiguous else "withheld",
                      reason,SITE_RULE,evidence)
             if accepted:

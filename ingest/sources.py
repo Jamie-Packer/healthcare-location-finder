@@ -10,7 +10,7 @@ import html
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -45,7 +45,7 @@ FILE_MONTHS = {name: number for number, name in enumerate(
     start=1,
 )}
 CQC_DATED = re.compile(
-    r"/(\d{4})-(\d{2})/(\d{1,2})_([A-Za-z]+)_(\d{4})_(HSCA_Active_Locations|Deactivated_Locations)\.ods",
+    r"/(\d{4})-(\d{2})/(\d{1,2})[ _]+([A-Za-z]+)[ _]+(\d{4})[ _]+(HSCA[ _]+Active[ _]+Locations|Deactivated[ _]+Locations)\.ods(?:$|[?#])",
     re.IGNORECASE,
 )
 POSTCODE_COLUMNS = {
@@ -90,14 +90,17 @@ class RemoteFile:
 
 
 def cqc_file_date(url: str) -> date | None:
-    match = CQC_DATED.search(html.unescape(url))
+    match = CQC_DATED.search(unquote(html.unescape(url)))
     if not match:
         return None
     folder_year, folder_month, day, month_name, year, _kind = match.groups()
     month = FILE_MONTHS.get(month_name.capitalize())
     if month is None or int(folder_year) != int(year) or int(folder_month) != month:
         return None
-    return date(int(year), month, int(day))
+    try:
+        return date(int(year), month, int(day))
+    except ValueError:
+        return None
 
 
 def cqc_links_from_html(page: str) -> dict[str, RemoteFile]:
@@ -106,10 +109,10 @@ def cqc_links_from_html(page: str) -> dict[str, RemoteFile]:
         url = html.unescape(href)
         if url.startswith("/"):
             url = "https://www.cqc.org.uk" + url
-        if "HSCA_Active_Locations.ods" in url:
-            found[CQC_ACTIVE].append(url)
-        elif "Deactivated_Locations.ods" in url:
-            found[CQC_DEACTIVATED].append(url)
+        match = CQC_DATED.search(unquote(url))
+        if match:
+            kind = CQC_ACTIVE if match.group(6).upper().startswith("HSCA") else CQC_DEACTIVATED
+            found[kind].append(quote(url, safe=":/%?=&"))
     chosen: dict[str, RemoteFile] = {}
     for key, urls in found.items():
         dated = [(cqc_file_date(url), url) for url in urls]
@@ -129,7 +132,8 @@ def candidate_cqc_urls(today: date, kind: str) -> list[str]:
     """Dates to try when the data page has no dated link.
 
     Every day from the 1st of the previous month through today. Days 1-9 are
-    published both as 2_November_... and 02_November_....
+    published both as 2_November_... and 02_November_.... Spaces and
+    underscores have both been used between filename words.
     """
     start = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     urls = []
@@ -140,8 +144,9 @@ def candidate_cqc_urls(today: date, kind: str) -> list[str]:
         if stamp.day < 10:
             days.append(str(stamp.day))
         for day in days:
-            name = f"{day}_{month}_{stamp.year}_{kind}.ods"
-            urls.append(f"https://www.cqc.org.uk/system/files/{stamp:%Y-%m}/{name}")
+            for separator in ("_", " "):
+                name = separator.join((day, month, str(stamp.year), kind.replace("_", separator))) + ".ods"
+                urls.append(f"https://www.cqc.org.uk/system/files/{stamp:%Y-%m}/{quote(name)}")
         stamp -= timedelta(days=1)
     return urls
 

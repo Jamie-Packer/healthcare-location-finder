@@ -39,6 +39,10 @@ def verify_terms(db):
     reject(db,"current organisation term currency", """select 1 from reference_term t
         where current_eligible and organisation_id is not null and organisation_id not in
           (select organisation_id from current_organisations)""")
+    reject(db,"current organisation observation currency", """select 1 from reference_term t
+        where t.current_eligible and t.organisation_id is not null and t.source_observation_id is not null
+          and not exists(select 1 from current_organisation_observations o
+              where o.source_observation_id=t.source_observation_id)""")
     reject(db,"current term expired evidence", """select 1 from reference_term t
         join source_observation o using(source_observation_id)
         join stale_organisation_editions s on s.edition=o.source_edition_id where t.current_eligible""")

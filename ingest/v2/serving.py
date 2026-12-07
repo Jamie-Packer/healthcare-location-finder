@@ -176,7 +176,19 @@ def interfaces(db, build):
         units.identifier_unit_count,lists.associated_organisations,lists.qualified_identifiers,geo.geographies,
         g.member_set_fingerprint,coalesce(keywords.match_string,'Group '||g.location_group_id) match_string,
         'group-keywords-1' keyword_recipe_version,'keyword-stopwords-1' stopword_policy_version from location_group g
-        left join source_address a on g.grouping_source_address_id=a.source_address_id
+        left join lateral (select addr.* from location_record l
+            join source_observation o on o.source_observation_id=l.selected_observation_id
+            join source_edition e using(source_edition_id)
+            join source_record r on r.source_record_id=l.source_record_id
+            join source_address addr on addr.source_observation_id=l.selected_observation_id
+            where l.location_group_id=g.location_group_id
+              and addr.address_role in ('service_location','service_base','other_service_location')
+            order by addr.source_address_id=g.grouping_source_address_id desc,
+                case when e.source_product_id in ('ods/ets','ods/wlhbsite','ods/epraccur','ods/npraccur',
+                    'phs/hospitals','phs/gp_practices','maintained/ni_hsc_hospitals') then 1
+                     when e.source_product_id in ('cqc/locations','ciw/services','care_inspectorate/services','rqia/services')
+                     then 2 else 3 end,r.canonical_identifier,e.source_product_id,
+                addr.ordinal,addr.source_address_id limit 1) a on true
         join units on units.location_group_id=g.location_group_id left join geo on geo.location_group_id=g.location_group_id
         left join lists on lists.location_group_id=g.location_group_id left join keywords on keywords.location_group_id=g.location_group_id""")
     db.execute("create view member_filter as " + index_query(build))

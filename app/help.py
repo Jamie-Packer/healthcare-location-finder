@@ -80,7 +80,9 @@ The catalogue is usually rebuilt on Mondays. Each register has its own publicati
 
 A closure for the same CQC registration prevents an older active copy being shown as current.
 A later registration can still be current. Organisation links with contradictory closure or future-start
-evidence are kept for inspection and withheld from current discovery.
+evidence are kept for inspection and withheld from current discovery. Expired optional checks cannot
+resolve a closure; a renewal needs fresh, later evidence. Provider names copied from a service are
+current only when that service still supports the particular provider claim.
 The evaluation date tells you when the build assessed the records. Earlier editions cover only what
 the catalogue has acquired. A registration may end when a service moves or changes provider.
 """)

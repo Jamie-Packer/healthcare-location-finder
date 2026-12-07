@@ -21,7 +21,8 @@ from .schema import ASSETS, CONDITIONS, VERSION, TABLES, METADATA, INTERFACES, S
 from .stage import connect
 from .storage import literal
 from .serving_checks import verify_interfaces
-from .eligibility import current_organisations, observation_eligibility
+from .eligibility import (current_organisations, observation_eligibility, freshness_context,
+                          linked_assertions, verify_relationship_eligibility)
 
 def write_json(path,value):
     path.write_text(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False)+"\n",encoding="utf-8",newline="\n")
@@ -204,6 +205,7 @@ def verify(directory):
             if db.execute(f"select 1 from (select {pk},lag({pk}) over() as previous from {table}) "
                           f"where {pk}<previous limit 1").fetchone():
                 raise PipelineError(f"Row order mismatch for {table}")
+        freshness_context(db, acquisition, m['sources'])
         observation_eligibility(db, m['evaluation_date'])
         validate(db)
         reject(db, "association evaluation date", f"""select 1 from entity_location
@@ -214,6 +216,8 @@ def verify(directory):
                 source_edition_id=? and source_product_id=? and content_sha256=?""",
                 [r["source_edition_id"],r["product_id"]+"/"+r["canonical_identifier"],r["response_sha256"]]).fetchone():
                 raise PipelineError("Acquisition ledger refers to a different source edition")
+        linked_assertions(db, m['evaluation_date'])
+        verify_relationship_eligibility(db)
         current_organisations(db, acquisition)
         verify_interfaces(db, directory, m["build_id"])
     return m

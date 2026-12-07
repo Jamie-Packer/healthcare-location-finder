@@ -2,27 +2,15 @@
 
 from .products import PRODUCTS, properties
 from .storage import literal
-from .eligibility import POLICY, linked_assertions, current_organisations, observation_eligibility
+from .eligibility import (POLICY, linked_assertions, current_organisations, observation_eligibility,
+                          freshness_context)
 
 
 def project(db, evaluation, ledger, sources=()):
-    observation_eligibility(db, evaluation)
     db.execute("create table product_country(product varchar, country varchar)")
     db.executemany("insert into product_country values (?,?)",[(p,properties(p)[3]) for p in PRODUCTS])
-    db.execute("create table bridge_age(edition varchar,freshness varchar)")
-    ages=[(r["source_edition_id"],r["freshness_state"]) for r in ledger["requests"] if r["source_edition_id"]]
-    if ages:
-        db.executemany("insert into bridge_age values (?,?)",ages)
-    db.execute("create table product_freshness(product varchar, freshness varchar)")
-    if sources:
-        db.executemany("insert into product_freshness values (?,?)", [
-            (s["product"], "maintained_snapshot" if s["product"].startswith("maintained/") else
-             "cached_usable" if s["state"] == "cached" else "fresh" if s.get("checked_at") else "unknown")
-            for s in sources
-        ])
-    db.execute("""insert into product_freshness
-        select 'maintained/ni_hsc_hospitals','maintained_snapshot'
-        where not exists(select 1 from product_freshness where product='maintained/ni_hsc_hospitals')""")
+    freshness_context(db, ledger, sources)
+    observation_eligibility(db, evaluation)
     db.execute("""create view member_freshness as select l.source_record_id, l.location_group_id,
         coalesce(f.freshness,'unknown') as freshness
         from location_record l join selected s on s.rid=l.source_record_id
@@ -133,8 +121,7 @@ def project(db, evaluation, ledger, sources=()):
         state='current',date {literal(evaluation)},freshness,geo from routes""")
     current_organisations(db, ledger)
     db.execute("""create view usable_organisation_observations as select p.* from organisation_observations p
-        join source_observation o on o.source_observation_id=p.oid where p.state='active'
-        and not exists(select 1 from stale_organisation_editions s where s.edition=o.source_edition_id)""")
+        join current_organisation_observations o on o.source_observation_id=p.oid""")
     db.execute("""insert into search_entity select eid,etype,min(label),null,null,min(code),min(issuer),null,
         coalesce(norm(min(label)),min(label)),count(distinct gid) filter(where state='current') from routes
         where etype not in ('organisation','location_group') group by eid,etype""")

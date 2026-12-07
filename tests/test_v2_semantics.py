@@ -90,7 +90,7 @@ def test_optional_address_rule_only_matches_agreed_current_offices(stage_db):
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.reason_code='exact_name_address' and d.decision_outcome='accepted'""").fetchall() == [("9 New Street",)]
     assert stage_db.execute("""select distinct rule_version from resolution_decision
-        where reason_code='exact_name_address' and decision_outcome='accepted'""").fetchall() == [("org-conformance-2",)]
+        where reason_code='exact_name_address' and decision_outcome='accepted'""").fetchall() == [("org-conformance-3",)]
     assert stage_db.execute("""select distinct a.address_line_1 from resolution_decision d
         join resolution_evidence e using(resolution_decision_id) join source_address a on a.source_address_id=e.evidence_id
         where d.decision_outcome='ambiguous' and e.evidence_role='conflicting_claim'""").fetchall() == [("3 Other Street",)]
@@ -1142,8 +1142,8 @@ def test_organisation_conformance_and_current_claims_use_unsuperseded_observatio
         rid = facts.record(ns, code)
         for label, company, updated in versions:
             facts.locator = f"{code}:{label}"
-            facts.observe(rid, ns, dict(code=code, provider_name=label, company_number=company, updated=updated),
-                          "code", "organisation", "embedded_endpoint")
+            facts.observe(rid, ns, dict(code=code, name=label, company_number=company, updated=updated),
+                          "code", "organisation", "independent_record")
     facts.w.flush()
     resolve(stage_db)
     mapping = {(ns, code): org for ns, code, org in stage_db.execute("""select r.record_namespace,
