@@ -155,7 +155,7 @@ def validate_identity_links(db):
             or (d.decision_kind='location_identity_link' and d.reason_code='legacy_validated_cross_reference'
                 and (not exists(select 1 from resolution_evidence e where e.resolution_decision_id=d.resolution_decision_id
                     and e.evidence_side=side and e.evidence_role='supporting_assertion' and e.evidence_table='source_relationship')
-                  or (d.rule_version='site-preference-2' and not exists(select 1 from resolution_evidence e
+                  or (d.rule_version<>'site-preference-1' and not exists(select 1 from resolution_evidence e
                     where e.resolution_decision_id=d.resolution_decision_id and e.evidence_side=side
                       and e.evidence_role='chosen_address' and e.evidence_table='source_address')))))""")
     for kind, table, owner in (("location", "location_record", "unit_anchor_record_id"),

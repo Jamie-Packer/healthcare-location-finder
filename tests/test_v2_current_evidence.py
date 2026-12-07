@@ -249,3 +249,85 @@ def test_shared_hospital_suggestion_can_be_narrowed_to_one_member_and_operator(c
     assert db.execute("""select t.native_identifier from entity_location l join source_relationship r using(assertion_id)
         join source_record t on t.source_record_id=r.target_record_id where l.source_record_id=? and l.current_eligible""",
         [selected[0][0]]).fetchall() == [('OPERATOR-A',)]
+
+
+def test_non_current_organisations_are_excluded_from_search_entity(catalogue):
+    from ingest.v2.checks import validate
+
+    db = catalogue
+    f = facts_for(db, 'cqc/locations')
+    f.consume(dict(cqc_location_id='DORMANT-LOC', name='Dormant Service', dormant='Y',
+                   provider_id='DORMANT-P', provider_name='Dormant Provider'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    f.consume(dict(cqc_location_id='FUTURE-LOC', name='Future Service', valid_from='2030-01-01',
+                   provider_id='FUTURE-P', provider_name='Future Provider'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    f.w.flush()
+    f = facts_for(db, 'ods/etr')
+    f.consume(dict(code='CURRENT-STANDALONE', name='Current Standalone Trust', legal_start='2010-01-01'),
+              'code', 'ods', 'organisation', 'ods')
+    f.consume(dict(code='HIST-ROUTE-ORG', name='Ended Operator Trust', legal_start='2010-01-01', legal_end='2020-01-01'),
+              'code', 'ods', 'organisation', 'ods')
+    f.product = 'ord/organisation/STALE-ORD'
+    f.edition = 'test-ord-stale-only'
+    f.w.add('source_edition', source_edition_id=f.edition, source_product_id=f.product,
+            projection_version='ord-public-1', publisher='NHS England', content_sha256='0'*64, source_format='json')
+    f.observe(f.record('ods', 'STALE-ORD'), 'ods', dict(code='STALE-ORD', name='Stale ORD Org', status='Active'),
+              'code', 'organisation')
+    f.w.flush()
+    f = facts_for(db, 'ods/ets')
+    f.consume(dict(code='HIST-ROUTE-SITE', name='Site With Ended Operator', operator='HIST-ROUTE-ORG'),
+              'code', 'ods', 'site', 'ods')
+    f.w.flush()
+    ledger = {'requests': [dict(source_edition_id='test-ord-stale-only', freshness_state='stale')]}
+    finish(db, ledger)
+    validate(db)
+    found = dict(db.execute("select code, location_group_count from search_entity where entity_type='organisation'").fetchall())
+    assert 'DORMANT-P' not in found
+    assert 'FUTURE-P' not in found
+    assert 'STALE-ORD' not in found
+    assert found.get('CURRENT-STANDALONE') == 0
+    assert found.get('HIST-ROUTE-ORG') == 0
+
+
+def test_wire_verifier_rejects_missing_chosen_address_on_legacy_site_link(v2_release, tmp_path):
+    release = tmp_path / 'release'
+    shutil.copytree(v2_release, release)
+    with duckdb.connect() as db:
+        dids = [r[0] for r in db.execute(
+            "select resolution_decision_id from read_parquet(?) "
+            "where decision_kind='location_identity_link' and decision_outcome='accepted' "
+            "and reason_code='legacy_validated_cross_reference'",
+            [str(release / 'resolution_decision.parquet')]).fetchall()]
+        assert dids
+        path = release / 'resolution_evidence.parquet'
+        db.execute(f"create table edited as select * from read_parquet({literal(path)})")
+        before = db.execute("select count(*) from edited").fetchall()[0][0]
+        db.execute("delete from edited where resolution_decision_id=? and evidence_role='chosen_address'", [dids[0]])
+        after = db.execute("select count(*) from edited").fetchall()[0][0]
+        assert after < before
+        path.unlink()
+        db.execute(f"copy (select * from edited order by resolution_evidence_id) to {literal(path)} (format parquet)")
+        m = json.loads((release / 'manifest.json').read_text())
+        m['assets'][path.name] = asset(path)
+        m['tables']['resolution_evidence']['rows'] = after
+        write_json(release / 'manifest.json', m)
+    with pytest.raises(PipelineError, match='identity link evidence coverage'):
+        verify(release)
+
+
+def test_fallback_group_summary_prefers_supplied_primary_address_over_blank_member(catalogue):
+    db = catalogue
+    f = facts_for(db, 'ods/ets')
+    f.consume(dict(code='BLANK-REP', name='Fallback Premises'), 'code', 'ods', 'site', 'ods')
+    f.w.flush()
+    f = facts_for(db, 'cqc/locations')
+    f.consume(dict(cqc_location_id='SUPPLIED-SIB', ods_code='BLANK-REP', name='Fallback Premises',
+                   address_1='10 Supplied Lane', town='Supplied Town', postcode='invalid',
+                   other_service_postcodes='TN24 0LZ'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    f.w.flush()
+    finish(db)
+    assert db.execute("""select g.grouping_source_address_id, x.display_address, x.display_town
+        from location_group g join location_group_export x using(location_group_id)
+        where g.display_name='Fallback Premises'""").fetchall() == [(None, '10 Supplied Lane', 'Supplied Town')]

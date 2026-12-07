@@ -184,6 +184,7 @@ def interfaces(db, build):
               and addr.address_role in ('service_location','service_base')
             where l.location_group_id=g.location_group_id
             order by addr.source_address_id=g.grouping_source_address_id desc,
+                addr.source_address_id is not null desc,
                 case when e.source_product_id in ('ods/ets','ods/wlhbsite','ods/epraccur','ods/npraccur',
                     'phs/hospitals','phs/gp_practices','maintained/ni_hsc_hospitals') then 1
                      when e.source_product_id in ('cqc/locations','ciw/services','care_inspectorate/services','rqia/services')

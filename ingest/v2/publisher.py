@@ -32,8 +32,9 @@ def git(*args):
 
 
 def code_digest():
-    paths=git("ls-files","--cached","--others","--exclude-standard","--",
+    paths=sorted({p for p in git("ls-files","--cached","--others","--exclude-standard","--",
               "ingest","dbt/seeds","dbt/reference","requirements.txt","requirements-build.txt").splitlines()
+              if (ROOT/p).is_file()})
     return checksum([(p,sha256_file(ROOT/p)) for p in paths])
 
 

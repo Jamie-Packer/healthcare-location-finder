@@ -135,8 +135,7 @@ def project(db, evaluation, ledger, sources=()):
         left join lateral (select p.label from organisation_record m join usable_organisation_observations p
           on p.rid=m.source_record_id where m.organisation_id=o.organisation_id and p.nid is not null
           order by p.nid=o.preferred_source_name_id desc,p.product like 'ord/%',p.product,p.label,p.oid limit 1) chosen on true
-        where exists(select 1 from organisation_record m join source_observation p using(source_record_id)
-          where m.organisation_id=o.organisation_id and p.record_kind='organisation' and p.record_state='active')
+        where o.organisation_id in (select organisation_id from current_organisations)
         or exists(select 1 from routes where eid='org:'||o.organisation_id)""")
     db.execute("""insert into search_entity by name select 'location:'||location_group_id entity_id,'location_group' entity_type,
         display_name, location_group_id,display_name search_text,1 location_group_count from location_group""")
