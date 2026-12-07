@@ -199,7 +199,8 @@ def test_invalid_postcode_summary_keeps_native_street_without_grouping_pair(cata
     db = catalogue
     f = facts_for(db, 'cqc/locations')
     f.consume(dict(cqc_location_id='BAD-POSTCODE', name='Native premises', postcode='invalid',
-                   address_1='1 Supplied Street', town='Supplied Town'), 'cqc_location_id', 'cqc_location', 'service', 'cqc')
+                   address_1='1 Supplied Street', town='Supplied Town', other_service_postcodes='TN24 0LZ'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
     f.w.flush()
     finish(db)
     assert db.execute("""select g.grouping_source_address_id,x.display_address,x.display_town from location_group g
