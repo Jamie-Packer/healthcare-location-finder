@@ -120,10 +120,31 @@ def results(catalogue, filters, page=0):
     with query(catalogue, "member_filter", "location_group_export") as db:
         scope(db, filters)
         total = db.execute("select count(*) from summary").fetchall()[0][0]
-        preview = db.execute(f"""select location_group_id, display_name, display_postcode, display_town,
-               country_names, service_categories, member_record_count
-               from summary order by {SUMMARY_ORDER} limit {PREVIEW_ROWS} offset ?""",
-               [max(page, 0) * PREVIEW_ROWS]).df()
+        term = normalise(filters.get("text"))
+        if term:
+            order = (
+                "(coalesce(norm(display_name), '') = ?) desc, "
+                "starts_with(coalesce(norm(display_name), ''), ?) desc, "
+                "contains(' ' || coalesce(norm(display_name), '') || ' ', ' ' || ? || ' ') desc, "
+                "contains(coalesce(norm(display_name), ''), ?) desc, "
+                "contains(coalesce(norm(display_town), ''), ?) desc, "
+                f"{SUMMARY_ORDER}"
+            )
+            params = [term, term, term, term, term, max(page, 0) * PREVIEW_ROWS]
+        else:
+            order = SUMMARY_ORDER
+            params = [max(page, 0) * PREVIEW_ROWS]
+        preview = db.execute(f"""with org_counts as (
+                   select location_group_id, count(distinct facet_value) as organisation_count
+                   from member_filter where facet='organisation' group by 1
+               )
+               select s.location_group_id, s.display_name, s.display_address, s.display_postcode,
+                      s.display_town, s.country_names, s.service_categories, s.member_record_count,
+                      coalesce(o.organisation_count, 0) as organisation_count,
+                      s.associated_organisations, s.qualified_identifiers, s.geographies
+               from summary s left join org_counts o using(location_group_id)
+               order by {order} limit {PREVIEW_ROWS} offset ?""",
+               params).df()
     return total, preview
 
 
@@ -169,6 +190,64 @@ def historical(catalogue, text):
              or (term_kind='postcode' and term_normalised=?))
             order by term_text, source_record_id, reference_term_id limit 100""",
             [value, text.strip().upper(), postcode(text)]).df()
+
+
+def historical_records(catalogue, text):
+    value = normalise(text)
+    if not value:
+        return None
+    with query(catalogue, "reference_term", "source_observation", "source_record",
+               "source_edition", "source_name", "source_address") as db:
+        return db.execute("""with matched as (
+                select source_observation_id, min(term_text) as fallback_name
+                from reference_term
+                where is_historical and source_observation_id is not null and
+                (contains(term_normalised, ?) or contains(upper(term_text), ?)
+                 or (term_kind='postcode' and term_normalised=?))
+                group by 1
+            ),
+            names as (
+                select source_observation_id, name_text,
+                       row_number() over (partition by source_observation_id
+                           order by (name_kind='primary') desc, ordinal, source_name_id) as rn
+                from source_name
+                where source_observation_id in (select source_observation_id from matched)
+            ),
+            addrs as (
+                select source_observation_id, postcode, town,
+                       row_number() over (partition by source_observation_id
+                           order by (address_role in ('service_location','service_base')) desc,
+                                    ordinal, source_address_id) as rn
+                from source_address
+                where source_observation_id in (select source_observation_id from matched)
+            )
+            select coalesce(n.name_text, m.fallback_name) as location,
+                   a.postcode, a.town, o.service_category, o.record_kind,
+                   e.source_product_id, r.native_identifier as code,
+                   case when o.registration_start_date is not null or o.registration_end_date is not null then o.registration_start_date
+                        when o.operational_start_date is not null or o.operational_end_date is not null then o.operational_start_date
+                        when o.legal_start_date is not null or o.legal_end_date is not null then o.legal_start_date
+                        else null end as start_date,
+                   case when o.registration_start_date is not null or o.registration_end_date is not null then o.registration_end_date
+                        when o.operational_start_date is not null or o.operational_end_date is not null then o.operational_end_date
+                        when o.legal_start_date is not null or o.legal_end_date is not null then o.legal_end_date
+                        else null end as end_date,
+                   case when o.registration_start_date is not null or o.registration_end_date is not null then 'Registration'
+                        when o.operational_start_date is not null or o.operational_end_date is not null then 'Operational'
+                        when o.legal_start_date is not null or o.legal_end_date is not null then 'ODS legal'
+                        else null end as date_basis
+            from matched m
+            join source_observation o using(source_observation_id)
+            join source_record r using(source_record_id)
+            join source_edition e using(source_edition_id)
+            left join names n on n.source_observation_id = m.source_observation_id and n.rn = 1
+            left join addrs a on a.source_observation_id = m.source_observation_id and a.rn = 1
+            order by (coalesce(norm(coalesce(n.name_text, m.fallback_name)), '') = ?) desc,
+                     starts_with(coalesce(norm(coalesce(n.name_text, m.fallback_name)), ''), ?) desc,
+                     contains(coalesce(norm(coalesce(n.name_text, m.fallback_name)), ''), ?) desc,
+                     end_date desc nulls last, location, code
+            limit 100""",
+            [value, text.strip().upper(), postcode(text), value, value, value]).df()
 
 
 def other_names(catalogue, text):

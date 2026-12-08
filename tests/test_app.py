@@ -159,6 +159,7 @@ def test_download_preserves_binding_order_and_keyword_witnesses(build):
     assert "cqc_location:1-107" in summary[0]["match_string"] and "ods:RX9" in summary[0]["match_string"]
     assert "uk_companies_house:" not in summary[0]["match_string"]
     assert json.loads(files["selection.json"])["filters"] == {"text":["WARD BRAND"]}
+    assert json.loads(files["selection.json"])["filter_rule"] == "member-filter-2"
     with io.BytesIO(files["locations.xlsx"]) as stream:
         book = openpyxl.load_workbook(stream, read_only=True)
         assert book.sheetnames == ["Groups","Member detail","Selection"]
@@ -184,16 +185,24 @@ def test_native_streamlit_filters_detail_and_download(build, monkeypatch):
     assert not app.exception and app.subheader[0].value != all_groups
     app.text_input[0].set_value("Ward Brand").run()
     assert not app.exception and app.subheader[0].value == "1 location"
-    assert app.expander[1].label == "Source records" and not app.expander[1].proto.expanded
+    assert app.expander[1].label == "Linked organisations" and not app.expander[1].proto.expanded
+    select_location(app, 0)
+    assert not app.exception
+    next(c for c in app.checkbox if c.label.startswith("Show full register details")).check()
     select_location(app, 0)
     assert not app.exception and any(x.value == "Records matching the filters" for x in app.caption)
-    assert "Ward Brand" in app.dataframe[1].value["Recorded value"].tolist()
-    next(x for x in app.button if x.label == "Prepare download").click().run()
+    assert any("Ward Brand" in frame.value["Recorded value"].tolist()
+               for frame in app.dataframe if "Recorded value" in frame.value.columns)
+    next(x for x in app.button if x.label == "Prepare download").click()
+    select_location(app, 0)
     assert "groups.csv" in app.session_state["prepared_export"][0]
     app.text_input[0].set_value("Kent").run()
     assert "prepared_export" not in app.session_state
     help_page = AppTest.from_file(str(ROOT/"app"/"help.py"), default_timeout=30).run()
     assert not help_page.exception and help_page.header
+    import xml.etree.ElementTree as ET
+    for svg in ("relationships.svg", "relationships_tables.svg", "relationships_erd.svg"):
+        ET.parse(ROOT / "app" / "assets" / svg)
 
 
 class Response:
@@ -299,14 +308,22 @@ def test_historical_postcode_search_ignores_spacing(build):
     spaced = catalogue.historical(build, "TN24 0LZ")
     assert not compact.empty
     assert set(compact.reference_term_id) == set(spaced.reference_term_id)
+    records_compact = catalogue.historical_records(build, "TN240LZ")
+    records_spaced = catalogue.historical_records(build, "TN24 0LZ")
+    assert not records_compact.empty
+    assert list(records_compact.columns) == [
+        "location", "postcode", "town", "service_category", "record_kind",
+        "source_product_id", "code", "start_date", "end_date", "date_basis",
+    ]
+    assert set(records_compact.code) == set(records_spaced.code)
 
 
 def test_place_picker_preserves_same_name_organisation_alternatives(monkeypatch):
     import app.search as search
 
-    choices = [("org:a", "organisation", "Example Provider", "A", None, 1, "same", False),
-               ("org:b", "organisation", "Example Provider", "B", None, 2, "same", False)]
-    matches = [("org:a", "Example Provider", "A", 1), ("org:b", "Example Provider", "B", 2)]
+    choices = [("org:org1_aaaaaa", "organisation", "Example Provider", None, None, 1, "same", False),
+               ("org:org1_bbbbbb", "organisation", "Example Provider", None, None, 2, "same", False)]
+    matches = [("org:org1_aaaaaa", "Example Provider", None, 1), ("org:org1_bbbbbb", "Example Provider", None, 2)]
     monkeypatch.setattr(search, "find", lambda *args: choices)
     monkeypatch.setattr(search.reader, "same_name", lambda *args: matches)
     run = AppTest.from_string("""
@@ -318,10 +335,14 @@ discovery(SimpleNamespace(manifest_sha256='0'*64), filters)
 st.json(filters)
 """).run()
     run.text_input[0].set_value("Example Provider").run()
-    run.selectbox[0].set_value("org:a").run()
-    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:a"]}
+    labels = run.selectbox[0].proto.options
+    assert len(labels) == len(set(labels))
+    run.selectbox[0].set_value("org:org1_aaaaaa").run()
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:org1_aaaaaa"]}
+    run.selectbox[0].set_value("org:org1_bbbbbb").run()
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:org1_bbbbbb"]}
     run.selectbox[0].set_value(("same_name", "same")).run()
-    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:a", "org:b"]}
+    assert not run.exception and json.loads(run.json[0].value) == {"organisation":["org:org1_aaaaaa", "org:org1_bbbbbb"]}
     run.selectbox[0].set_value(None).run()
     assert not run.exception and json.loads(run.json[0].value) == {"text":"Example Provider"}
 
@@ -366,21 +387,106 @@ def test_result_pages_cover_every_filtered_group(tmp_path, monkeypatch):
     monkeypatch.setattr(search, "ensure_data", lambda: catalogue_)
     monkeypatch.setattr(search, "show_details", lambda *args: None)
     run = AppTest.from_string("from app.search import render\nrender()", default_timeout=15).run()
+    assert not run.exception and len(run.dataframe[0].value) == 100
+    assert any("Showing the first 100 locations" in caption.value for caption in run.caption)
     select_location(run, 0)
     next(c for c in run.checkbox if c.label == "Selected location only").check()
     select_location(run, 0)
-    assert any("Includes the selected location" in caption.value for caption in run.caption)
+    assert any("Exports the selected location only as CSV." in caption.value for caption in run.caption)
     next(b for b in run.button if b.label == "Prepare download").click()
     select_location(run, 0)
     files, _ = run.session_state["prepared_export"]
     assert json.loads(files["selection.json"])["selected_groups"] == ["g000"]
     assert json.loads(files["selection.json"])["summary_rows"] == 1
 
-    run.number_input[0].set_value(2).run()
-    assert not run.exception and all(c.label != "Selected location only" for c in run.checkbox)
+    next(c for c in run.checkbox if c.label == "Selected location only").uncheck().run()
+    assert not run.exception
     assert any("all 101 matching locations" in caption.value for caption in run.caption)
     assert "prepared_export" not in run.session_state
     next(b for b in run.button if b.label == "Prepare download").click().run()
     files, _ = run.session_state["prepared_export"]
     assert json.loads(files["selection.json"])["selected_groups"] == []
     assert json.loads(files["selection.json"])["summary_rows"] == 101
+    assert all("members.csv" not in c.label for c in run.checkbox)
+
+
+def test_text_search_matches_area_and_ranks_closer_names_first(tmp_path, monkeypatch):
+    from app.data import Catalogue
+
+    root = tmp_path / "catalogue"
+    root.mkdir()
+    groups = root / "location_group_export.parquet"
+    members = root / "member_filter.parquet"
+    with duckdb.connect() as db:
+        db.execute("""create table location_group_export as select * from (values
+            ('b','g1','Alpha Care Home',null,'Brighton','BN1 1AA','BN11AA','England','care_home',1,1,null,null,'local_authority: Brighton and Hove (postcode_lookup)','f1','m1','group-keywords-1','keyword-stopwords-1'),
+            ('b','g2','Royal Sussex County Hospital',null,'Brighton','BN2 5BE','BN25BE','England','hospital',2,1,'University Hospitals Sussex NHS Foundation Trust (NHS Trust, operator_of_source_record)',null,'local_authority: Brighton and Hove (postcode_lookup)','f2','m2','group-keywords-1','keyword-stopwords-1'),
+            ('b','g3','Brighton General Hospital',null,'Brighton','BN2 3EW','BN23EW','England','hospital',1,1,null,null,'local_authority: Brighton and Hove (postcode_lookup)','f3','m3','group-keywords-1','keyword-stopwords-1')
+            ) t(reference_build_id,location_group_id,display_name,display_address,display_town,display_postcode,
+                grouping_postcode_compact,country_names,service_categories,member_record_count,identifier_unit_count,
+                associated_organisations,qualified_identifiers,geographies,member_set_fingerprint,match_string,
+                keyword_recipe_version,stopword_policy_version)""")
+        db.execute("""create table member_filter as select * from (values
+            ('b','g1','r1','o1','name','Alpha Care Home','Alpha Care Home','source_name','n1',null,'ALPHA CARE HOME'),
+            ('b','g1','r1','o1','area','area:lad:bh','Brighton and Hove','entity_location','e1','a1','BRIGHTON AND HOVE'),
+            ('b','g2','r2','o2','name','Royal Sussex County Hospital','Royal Sussex County Hospital','source_name','n2',null,'ROYAL SUSSEX COUNTY HOSPITAL'),
+            ('b','g2','r2','o2','area','area:lad:bh','Brighton and Hove','entity_location','e2','a2','BRIGHTON AND HOVE'),
+            ('b','g2','r2','o2','organisation','org:uhs','University Hospitals Sussex NHS Foundation Trust','entity_location','e2o',null,'UNIVERSITY HOSPITALS SUSSEX NHS FOUNDATION TRUST'),
+            ('b','g3','r3','o3','name','Brighton General Hospital','Brighton General Hospital','source_name','n3',null,'BRIGHTON GENERAL HOSPITAL'),
+            ('b','g3','r3','o3','area','area:lad:bh','Brighton and Hove','entity_location','e3','a3','BRIGHTON AND HOVE')
+            ) t(reference_build_id,location_group_id,source_record_id,source_observation_id,facet,facet_value,
+                term_text,evidence_table,evidence_id,address_id,term_normalised)""")
+        db.execute("copy location_group_export to ? (format parquet)", [str(groups)])
+        db.execute("copy member_filter to ? (format parquet)", [str(members)])
+    assets = {"location_group_export": groups, "member_filter": members}
+    monkeypatch.setattr("app.data.verified_asset", lambda *args: assets[args[2]])
+    catalogue_ = Catalogue(root, {"build_id": "b", "data_scope": "fixture", "evaluation_date": "2026-12-02"}, "abc")
+
+    total, frame = catalogue.results(catalogue_, {"text": "Brighton"})
+    assert total == 3
+    assert frame.iloc[0].display_name == "Brighton General Hospital"
+    assert "Royal Sussex County Hospital" in frame.display_name.tolist()
+
+    total_sussex, frame_sussex = catalogue.results(catalogue_, {"text": "Sussex"})
+    assert total_sussex == 1 and frame_sussex.iloc[0].display_name == "Royal Sussex County Hospital"
+    assert frame_sussex.iloc[0].organisation_count == 1
+
+
+def test_historical_records_keeps_start_and_end_from_same_date_type(tmp_path, monkeypatch):
+    from app.data import Catalogue
+
+    root = tmp_path / "catalogue"
+    root.mkdir()
+    assets = {}
+    with duckdb.connect() as db:
+        tables = {
+            "reference_term": """
+                select 'b' reference_build_id, 'rt1' reference_term_id, 'Mixed Clinic' term_text,
+                       'MIXED CLINIC' term_normalised, 'name' term_kind, 'member_record' evidence_scope,
+                       null::varchar identifier_system, 'sr1' source_record_id, 'so1' source_observation_id,
+                       'source_name' claim_table, 'sn1' claim_id, true is_historical
+            """,
+            "source_observation": """
+                select 'so1' source_observation_id, 'sr1' source_record_id, 'se1' source_edition_id,
+                       'site' record_kind, 'hospital' service_category,
+                       null::date registration_start_date, null::date registration_end_date,
+                       date '2010-01-01' legal_start_date, null::date legal_end_date,
+                       null::date operational_start_date, date '2024-06-30' operational_end_date
+            """,
+            "source_record": "select 'sr1' source_record_id, 'MIX1' native_identifier",
+            "source_edition": "select 'se1' source_edition_id, 'ods/ets' source_product_id",
+            "source_name": "select 'sn1' source_name_id, 'so1' source_observation_id, 'primary' name_kind, 1 ordinal, 'Mixed Clinic' name_text",
+            "source_address": "select 'sa1' source_address_id, 'so1' source_observation_id, 'service_location' address_role, 1 ordinal, 'TN24 0LZ' postcode, 'Ashford' town",
+        }
+        for name, sql in tables.items():
+            path = root / f"{name}.parquet"
+            db.execute(f"copy ({sql}) to ? (format parquet)", [str(path)])
+            assets[name] = path
+    monkeypatch.setattr("app.data.verified_asset", lambda *args: assets[args[2]])
+    cat = Catalogue(root, {"build_id": "b", "data_scope": "fixture", "evaluation_date": "2026-12-02"}, "abc")
+    df = catalogue.historical_records(cat, "Mixed Clinic")
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert row.date_basis == "Operational"
+    assert str(row.end_date)[:10] == "2024-06-30"
+    assert row.start_date is None or str(row.start_date) == "NaT"

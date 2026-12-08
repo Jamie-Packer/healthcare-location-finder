@@ -66,16 +66,43 @@ CSS = f"""
 }}
 .summary span {{ color: #b9b1a2; font-family: Inter, system-ui, sans-serif; font-size: 0.95rem; }}
 
-/* Wrap filter pills instead of scrolling them sideways */
+/* Wrap filter pills and align height with the Country dropdown */
 .stApp [data-testid="stButtonGroup"] [role="toolbar"] {{
     flex-wrap: wrap;
     overflow: visible;
+    gap: 0.45rem;
+}}
+.stApp [data-testid="stButtonGroup"] button {{
+    min-height: 2.6rem;
+    padding: 0.35rem 0.9rem;
 }}
 
 .stApp [data-testid="stDataFrame"] {{
     border: 1px solid #3b362e;
     border-radius: 0.75rem;
     overflow: hidden;
+}}
+
+/* Guide tabs */
+.stApp [data-testid="stTabs"] [role="tablist"] {{
+    justify-content: center;
+    gap: 1.75rem;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #3b362e;
+    margin-bottom: 0.75rem;
+}}
+.stApp [data-testid="stTabs"] button[role="tab"],
+.stApp [data-testid="stTabs"] button[role="tab"] p {{
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 1.05rem;
+    font-weight: 600;
+}}
+.stApp [data-testid="stTabs"] button[role="tab"] {{
+    padding: 0.7rem 1.1rem;
+}}
+.stApp [data-testid="stTabs"] button[role="tab"][aria-selected="true"],
+.stApp [data-testid="stTabs"] button[role="tab"][aria-selected="true"] p {{
+    color: #e0b867;
 }}
 
 /* The main Download menu exports the full filtered scope across pages. */
@@ -92,7 +119,7 @@ CSS = f"""
     line-height: 1.5;
 }}
 [data-testid="stElementContainer"]:has(.field-label) {{
-    margin-bottom: 0;
+    margin-bottom: -0.75rem;
 }}
 .field-help {{
     position: relative;

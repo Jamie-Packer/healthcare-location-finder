@@ -1,27 +1,84 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 238" role="img" aria-labelledby="relationship-title relationship-description" style="width:100%;max-width:680px;height:auto;display:block;margin:1rem auto">
-  <title id="relationship-title">How locations and organisations relate</title>
-  <desc id="relationship-description">A location can have many source records. Each source record can support links to organisations. A location can link to several organisations, and an organisation can link to several locations.</desc>
-  <rect width="680" height="238" rx="14" fill="#211e1a"/>
-  <g fill="#302a23" stroke="#806943" stroke-width="1.5">
-    <rect x="49" y="24" width="218" height="54" rx="9"/>
-    <rect x="49" y="159" width="218" height="54" rx="9"/>
-    <rect x="563" y="29" width="105" height="44" rx="9"/>
-    <rect x="563" y="164" width="105" height="44" rx="9"/>
-    <rect x="340" y="94" width="151" height="49" rx="9" fill="#3b3021" stroke="#d4a24c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 316" role="img" aria-labelledby="overview-title overview-desc" style="width:100%;max-width:820px;height:auto;display:block;margin:0.75rem auto">
+  <title id="overview-title">How public registers, locations, organisations and areas fit together</title>
+  <desc id="overview-desc">Public registers such as NHS directories and care regulators supply individual source records. Records for the same place are grouped into one location row in the app. Each source record can link that location to organisations (such as who runs or commissions it) and to geographic areas and postcodes.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1.5 L8.5,5 L0,8.5 z" fill="#b9a17b"/>
+    </marker>
+    <marker id="arrow-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1.5 L8.5,5 L0,8.5 z" fill="#d4a24c"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="820" height="316" rx="14" fill="#1d1a16" stroke="#3b362e" stroke-width="1"/>
+
+  <!-- Column headers -->
+  <g fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.06em">
+    <text x="128" y="30" text-anchor="middle">1. PUBLIC REGISTERS</text>
+    <text x="410" y="30" text-anchor="middle">2. ONE ROW IN THE APP</text>
+    <text x="692" y="30" text-anchor="middle">3. CONNECTED DETAILS</text>
   </g>
-  <g fill="none" stroke="#b9a17b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M267 51H297L340 110 M267 186H297L340 128 M491 110L533 51H563 M491 128L533 186H563"/>
+
+  <!-- Left column: Source records -->
+  <g>
+    <rect x="24" y="48" width="208" height="82" rx="10" fill="#28231d" stroke="#5e4f38" stroke-width="1.5"/>
+    <text x="40" y="73" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="14.5" font-weight="600">NHS &amp; health registers</text>
+    <text x="40" y="93" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">ODS, Public Health Scotland,</text>
+    <text x="40" y="110" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">HSC hospital list</text>
+
+    <rect x="24" y="148" width="208" height="82" rx="10" fill="#28231d" stroke="#5e4f38" stroke-width="1.5"/>
+    <text x="40" y="173" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="14.5" font-weight="600">Care regulators</text>
+    <text x="40" y="193" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">CQC, CIW, Care Inspectorate,</text>
+    <text x="40" y="210" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">RQIA</text>
   </g>
-  <g fill="#ece6da" font-family="Inter, system-ui, sans-serif" text-anchor="middle">
-    <text x="158" y="47" font-size="17" font-weight="600">Location A</text>
-    <text x="158" y="66" font-size="14">Records from several sources</text>
-    <text x="158" y="182" font-size="17" font-weight="600">Location B</text>
-    <text x="158" y="201" font-size="14">Records from several sources</text>
-    <text x="415.5" y="115" font-size="17" font-weight="600">Recorded links</text>
-    <text x="415.5" y="133" font-size="14">Role and source</text>
-    <text x="615" y="47" font-size="14" font-weight="600">Organisation</text>
-    <text x="615" y="64" font-size="14">1</text>
-    <text x="615" y="182" font-size="14" font-weight="600">Organisation</text>
-    <text x="615" y="199" font-size="14">2</text>
+
+  <!-- Connectors: Left -> Centre -->
+  <g fill="none" stroke="#d4a24c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-gold)">
+    <path d="M232 89 H268 V124 H296"/>
+    <path d="M232 189 H268 V154 H296"/>
   </g>
+  <text x="266" y="248" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">Grouped when records share a code</text>
+  <text x="266" y="263" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">or exact name + full postcode</text>
+
+  <!-- Centre column: Location (highlighted) -->
+  <g>
+    <rect x="302" y="64" width="216" height="150" rx="12" fill="#33291c" stroke="#d4a24c" stroke-width="2"/>
+    <text x="410" y="94" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="17" font-weight="600" text-anchor="middle">Location</text>
+    <text x="410" y="116" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="12.5" text-anchor="middle">Brings together source records</text>
+    <text x="410" y="133" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="12.5" text-anchor="middle">that describe the same place</text>
+
+    <!-- Mini pills inside Location card -->
+    <rect x="319" y="150" width="84" height="24" rx="12" fill="#211e1a" stroke="#6b5635" stroke-width="1"/>
+    <text x="361" y="166" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">Name &amp; code</text>
+
+    <rect x="411" y="150" width="90" height="24" rx="12" fill="#211e1a" stroke="#6b5635" stroke-width="1"/>
+    <text x="456" y="166" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">Service type</text>
+
+    <rect x="342" y="180" width="136" height="24" rx="12" fill="#211e1a" stroke="#6b5635" stroke-width="1"/>
+    <text x="410" y="196" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">Address &amp; postcode</text>
+  </g>
+
+  <!-- Connectors: Centre -> Right -->
+  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)">
+    <path d="M518 124 H552 V89 H582"/>
+    <path d="M518 154 H552 V189 H582"/>
+  </g>
+
+  <!-- Right column: Organisations & Areas -->
+  <g>
+    <rect x="588" y="48" width="208" height="82" rx="10" fill="#28231d" stroke="#5e4f38" stroke-width="1.5"/>
+    <text x="604" y="73" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="14.5" font-weight="600">Organisations</text>
+    <text x="604" y="93" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">Who runs or commissions it.</text>
+    <text x="604" y="110" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">Many-to-many with roles.</text>
+
+    <rect x="588" y="148" width="208" height="82" rx="10" fill="#28231d" stroke="#5e4f38" stroke-width="1.5"/>
+    <text x="604" y="173" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="14.5" font-weight="600">Areas &amp; postcodes</text>
+    <text x="604" y="193" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">Country, council, health board</text>
+    <text x="604" y="210" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="12">from ONS lookup or register.</text>
+  </g>
+
+  <!-- Bottom note bar -->
+  <rect x="24" y="276" width="772" height="26" rx="6" fill="#25221e"/>
+  <text x="410" y="293" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5" text-anchor="middle">Tip: Select any location row on the Search page and open "Linked organisations" to see who runs or commissions it.</text>
 </svg>

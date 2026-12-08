@@ -25,10 +25,10 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-if _version_tuple(st.__version__) < (1, 48):
+if _version_tuple(st.__version__) < (1, 65):
     st.error(
         f"Streamlit {st.__version__} is too old for this app. "
-        "It needs 1.48 or newer, from this project's virtual environment. "
+        "It needs 1.65 or newer, from this project's virtual environment. "
         "The README run command is the one that works."
     )
     st.stop()

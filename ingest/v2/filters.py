@@ -3,7 +3,7 @@
 from .identity import normalise, postcode
 from .storage import literal
 
-FILTER_VERSION="member-filter-1"
+FILTER_VERSION="member-filter-2"
 FACETS=("country","category","organisation","postcode","area","group")
 
 
@@ -57,7 +57,7 @@ def _route_ctes(filters):
     args=[]
     for facet,values in canonical_filters(filters):
         if facet=="text":
-            clause="""((facet in ('name','identifier') and contains(term_normalised,?))
+            clause="""((facet in ('name','identifier','area','organisation') and contains(term_normalised,?))
                       or (facet='postcode' and contains(facet_value,?)))"""
             args.extend((values[0], values[0].replace(" ", "")))
         else:
