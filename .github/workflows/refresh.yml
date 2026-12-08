@@ -96,7 +96,7 @@ jobs:
           PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
           FORCE_BUILD: ${{ inputs.force }}
           ACCEPT_SOURCE_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.accept_source_change || '' }}
-          SOURCE_CHANGE_REASON: ${{ inputs.accept_source_change && inputs.reason || '' }}
+          SOURCE_CHANGE_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.reason || '' }}
         run: |
           args=()
           if [ "$FORCE_BUILD" = "true" ]; then args+=(--force); fi
@@ -136,7 +136,11 @@ jobs:
       expected_sha: ${{ needs.build.outputs.expected_sha }}
 
   reviewed:
-    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'forward' || inputs.operation == 'rollback')
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.operation == 'forward' || inputs.operation == 'rollback') &&
+      vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' &&
+      github.ref_name == (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch)
     permissions:
       actions: read
       contents: write
@@ -188,7 +192,7 @@ jobs:
               else await github.rest.issues.create({...context.repo, title, body});
               if (reviewRequired) core.setFailed('Manual review required before publication');
               if (degraded) core.setFailed('Degraded reference coverage: ' + process.env.REASONS);
-            } else if (existing && ((context.eventName === 'schedule' && process.env.PROMOTE_RESULT === 'success') || process.env.REVIEWED_RESULT === 'success' || '${{ needs.build.outputs.action }}' === 'skip')) {
+            } else if (existing && ((context.eventName === 'schedule' && (process.env.PROMOTE_RESULT === 'success' || '${{ needs.build.outputs.action }}' === 'skip')) || process.env.REVIEWED_RESULT === 'success')) {
               await github.rest.issues.createComment({...context.repo, issue_number: existing.number,
                 body: 'A later reference operation completed without error or degraded coverage. Closing.'});
               await github.rest.issues.update({...context.repo, issue_number: existing.number, state: 'closed'});

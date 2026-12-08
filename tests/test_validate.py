@@ -103,3 +103,46 @@ def test_ods_reader_preserves_apostrophes_and_following_rows(tmp_path):
     assert count == len(expected) == 3
     assert width == 16
 
+
+def test_validate_marts_exempts_northern_ireland_nspl_geography(tmp_path):
+    rows = _mart(tmp_path, COUNTRY_MIN_ROWS)
+    location = (tmp_path / "location.parquet").as_posix()
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            f"""
+            copy (
+                select * replace (
+                    case when country_name = 'Northern Ireland' then null else local_authority_name end as local_authority_name,
+                    case when country_name = 'Northern Ireland' and right(location_id, 1) not in ('0', '1')
+                         then null else health_area_name end as health_area_name
+                )
+                from read_parquet('{location}')
+            ) to '{(tmp_path / "ni.parquet").as_posix()}' (format parquet)
+            """
+        )
+    finally:
+        connection.close()
+    (tmp_path / "ni.parquet").replace(tmp_path / "location.parquet")
+    counts = validate_marts(tmp_path, None, force=True)
+    assert counts["location"] == rows
+
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            f"""
+            copy (
+                select * replace (
+                    case when country_name = 'England' then null else local_authority_name end as local_authority_name
+                )
+                from read_parquet('{location}')
+            ) to '{(tmp_path / "eng.parquet").as_posix()}' (format parquet)
+            """
+        )
+    finally:
+        connection.close()
+    (tmp_path / "eng.parquet").replace(tmp_path / "location.parquet")
+    with pytest.raises(ValidationError) as caught:
+        validate_marts(tmp_path, None, force=True)
+    assert any("England locations have a local authority" in failure for failure in caught.value.failures)
+

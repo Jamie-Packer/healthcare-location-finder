@@ -35,8 +35,10 @@ def dictionary():
         "The ec1 key binds the previous build, current build, record type, record ID, change kind and change reason in that order. "
         "Each introduced or absent comparison identity has one event. Its fingerprint hashes the ordered reason and domain fingerprint pairs. "
         "For identities present in both builds, each changed domain has its own event.")}
+    interface_names = {version: name for name, version in ASSETS.items()}
     for table in [*TABLES,*INTERFACES]:
-        lines.extend([f"## {table}","",descriptions.get(table,""),"",
+        description = descriptions.get(table) or descriptions.get(interface_names.get(table, ""), "")
+        lines.extend([f"## {table}","",description,"",
                       "| Field | Type | References | Allowed values |","|---|---|---|---|"])
         fks=references(table) if table in TABLES else {}
         lines.extend(f"| {n} | {t} | {fks.get(n,'')} | {', '.join(enum_values(table,n))} |" for n,t in columns(table))

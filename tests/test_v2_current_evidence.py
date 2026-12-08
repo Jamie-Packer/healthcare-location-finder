@@ -334,3 +334,84 @@ def test_fallback_group_summary_prefers_supplied_primary_address_over_blank_memb
     assert db.execute("""select g.grouping_source_address_id, x.display_address, x.display_town
         from location_group g join location_group_export x using(location_group_id)
         where g.display_name='Fallback Premises'""").fetchall() == [(None, '10 Supplied Lane', 'Supplied Town')]
+
+
+def test_dormant_cqc_provider_does_not_anchor_live_ciw_organisation(catalogue):
+    db = catalogue
+    f = facts_for(db, 'cqc/locations')
+    f.consume(dict(cqc_location_id='DORMANT-CO-LOC', name='Dormant Site', dormant='Y',
+                   provider_id='1-999999001', provider_name='Dormant Care Ltd', company_number='12345678'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    # Same embedded provider appearing on a dormant row first and an active row second stays active.
+    f.consume(dict(cqc_location_id='MIXED-DORMANT', name='Mixed Dormant Site', dormant='Y',
+                   provider_id='1-999999002', provider_name='Mixed Status Care Ltd'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    f.consume(dict(cqc_location_id='MIXED-ACTIVE', name='Mixed Active Site', dormant='N',
+                   provider_id='1-999999002', provider_name='Mixed Status Care Ltd'),
+              'cqc_location_id', 'cqc_location', 'service', 'cqc')
+    f.w.flush()
+    f = facts_for(db, 'ciw/services')
+    f.consume(dict(service_urn='CIW-LIVE-CO', name='Live Welsh Service', status='Active',
+                   provider_urn='SPROV-LIVE-01', provider_name='Live Welsh Care Ltd', company_number='12345678'),
+              'service_urn', 'ciw_service', 'service', 'ciw')
+    f.w.flush()
+    finish(db)
+    assert db.execute("""select o.record_state from source_observation o join source_record r using(source_record_id)
+        where r.record_namespace='cqc_provider' and r.native_identifier='1-999999001'""").fetchall() == [('unknown',)]
+    assert db.execute("""select o.record_state from source_observation o join source_record r using(source_record_id)
+        where r.record_namespace='cqc_provider' and r.native_identifier='1-999999002'""").fetchall() == [('active',)]
+    assert db.execute("""select code, code_system, display_name from search_entity
+        where entity_type='organisation' and display_name='Live Welsh Care Ltd'""").fetchall() == [
+            ('SPROV-LIVE-01', 'ciw_provider', 'Live Welsh Care Ltd')]
+
+
+def test_dated_active_renewal_overrides_status_only_closure(catalogue):
+    db = catalogue
+    f = facts_for(db, 'ods/etr')
+    f.consume(dict(code='RENEWED-TRUST', name='Renewed Trust', status='Closed', updated='2025-01-01'),
+              'code', 'ods', 'organisation', 'ods')
+    f.consume(dict(code='RENEWED-TRUST', name='Renewed Trust', status='Active',
+                   legal_start='2025-06-01', updated='2026-06-01'),
+              'code', 'ods', 'organisation', 'ods')
+    f.w.flush()
+    f = facts_for(db, 'ods/ets')
+    f.consume(dict(code='RENEWED-SITE', name='Renewed Site', operator='RENEWED-TRUST'),
+              'code', 'ods', 'site', 'ods')
+    f.w.flush()
+    finish(db)
+    assert db.execute("""select l.current_eligible from entity_location l join source_record r using(source_record_id)
+        where r.canonical_identifier='RENEWED-SITE' and l.association_type='organisation_assertion'""").fetchall() == [(True,)]
+
+
+def test_member_filter_witness_uses_assertion_subject_observation(catalogue):
+    from ingest.v2 import bridge
+    from ingest.v2.filters import index_query
+
+    db = catalogue
+    f = facts_for(db, 'ods/wlhbsite')
+    f.consume(dict(code='W9999', name='Welsh Site', postcode='CF10 1AA'), 'code', 'ods', 'site', 'ods')
+    f.w.flush()
+    facts = bridge.project({
+        'Organisation': {
+            'OrgId': {'extension': 'W9999'},
+            'Name': 'Welsh Site',
+            'Status': 'Active',
+            'orgRecordClass': 'RC2',
+            'Rels': {'Rel': [{'id': 'RE6', 'uniqueRelId': 1, 'Status': 'Active',
+                              'Target': {'OrgId': {'extension': '7A4'}, 'PrimaryRoleId': {'id': 'RO144'}}}]},
+        }
+    }, 'W9999')
+    entries = {'W9999': dict(bridge.blank(), lookup_outcome='success_nonempty', facts=facts,
+                             response_sha256=bridge.checksum(facts), last_attempt_at='2026-12-02T09:00:00Z',
+                             last_success_at='2026-12-02T09:00:00Z')}
+    ledger = bridge.ledger(['W9999'], entries, DAY)
+    bridge.include(f, ledger, entries)
+    f.w.flush()
+    finish(db, ledger)
+    rows = db.execute(f"""select mf.source_observation_id, r.subject_observation_id
+        from ({index_query('test-build')}) mf
+        join entity_location l on l.entity_location_id=mf.evidence_id
+        join source_relationship r using(assertion_id)
+        join source_record sr on sr.source_record_id=mf.source_record_id
+        where sr.canonical_identifier='W9999' and mf.facet='organisation'""").fetchall()
+    assert rows and all(obs == subj for obs, subj in rows)

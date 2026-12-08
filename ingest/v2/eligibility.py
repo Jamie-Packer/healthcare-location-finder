@@ -70,7 +70,7 @@ def organisation_observation_eligibility(db, evaluation):
               and (active.applicable_start is null or active.applicable_start<= {day})
               and (active.applicable_end is null or active.applicable_end> {day})
               and (active.applicable_start>t.applicable_end
-                   or (active.applicable_start is null
+                   or ((active.applicable_start is null or t.applicable_end is null)
                        and active.comparable_date>t.comparable_date
                        and active.comparable_date>coalesce(t.applicable_end,t.comparable_date))))""")
 

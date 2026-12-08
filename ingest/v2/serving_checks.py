@@ -176,7 +176,8 @@ def verify_terms(db):
         repeated = f"and not {repeated_current_name('n')}" if kind == "name" else ""
         reject(db,"term coverage historical " + kind, f"""with history as ({HISTORICAL_OBSERVATIONS})
             select 1 from {table} n join history using(source_observation_id)
-            join source_observation o using(source_observation_id) left join location_record l using(source_record_id)
+            join source_observation o using(source_observation_id)
+            left join location_record l on l.source_record_id=o.source_record_id and o.record_kind<>'organisation'
             where n.{field} is not null {repeated} and not exists(select 1 from reference_term t
               where t.source_projection_table='{table}' and t.source_projection_id=n.{table}_id
                 and t.source_projection_field='{field}' and t.term_kind='{kind}' and t.is_historical)""")

@@ -72,6 +72,11 @@ def stage_release(api, root, expected_manifest, kind, scratch):
     if release["prerelease"] != prerelease or release["body"] != body:
         raise PipelineError("The existing tag belongs to a different release package")
     items = api.assets(release)
+    if release["draft"]:
+        for name, item in list(items.items()):
+            if item.get("state") == "starter":
+                api.delete_asset(item)
+                items.pop(name, None)
     check_remote(api, items, records, scratch, partial=release["draft"])
     if release["draft"]:
         for name in sorted(files.keys() - items.keys()):

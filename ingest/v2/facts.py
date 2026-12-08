@@ -32,11 +32,12 @@ ODS_RELATIONS = (("operator", "RE6", "operator_of_source_record"),
                  ("trust_code", None, "operator_of_source_record"))
 
 
-def observation_state(product, row, origin, evaluation):
+def observation_state(product, row, origin, evaluation, owner_state=None):
     prefix = product.split("/")[0]
     status = text(row.get("status")) or text(row.get("dormant"))
     native = (status or "").strip().upper()
-    if origin == "embedded_endpoint" and product == "cqc/deactivated_locations":
+    if origin == "embedded_endpoint" and (
+            product == "cqc/deactivated_locations" or (owner_state is not None and owner_state != "active")):
         return "unknown", "not_supplied", None
     if product == "cqc/deactivated_locations":
         return "inactive", "product_scope", None
@@ -111,6 +112,8 @@ class Facts:
         self.coverage = []
         self.seen_assertions = set()
         self.observations = Counter()
+        self.embedded_unknown = set()
+        self.last_state = None
         with (SEEDS/"service_type_map.csv").open() as handle:
             self.categories = {(r["source"],r["category"]):r["service_type"].replace(" ","_")
                                for r in csv.DictReader(handle)}
@@ -129,12 +132,12 @@ class Facts:
         return rid
 
     def observe(self, rid, ns, row, id_field, kind, origin="independent_record", slots=(), retained_attributes=(),
-                interval_issue=None):
+                interval_issue=None, owner_state=None):
         primary = "provider_name" if origin == "embedded_endpoint" else "name"
         scalar = {target:calendar(row[k]) for k,target in DATE_FIELDS.items() if text(row.get(k))}
         label = next((row[k] for k in ("service_type","category","primary_category","provider_type") if text(row.get(k))), None)
         status = text(row.get("status")) or text(row.get("dormant"))
-        state, scope, issue = observation_state(self.product, row, origin, self.evaluation)
+        state, scope, issue = observation_state(self.product, row, origin, self.evaluation, owner_state=owner_state)
         mapped = category(self.product, kind, row, self.categories)
         if mapped == "home_care" and kind == "service":
             kind = "service_base"
@@ -196,18 +199,33 @@ class Facts:
                    [row.get(k) for k in exact_fields], sorted(names,key=canonical), sorted(ids,key=canonical),
                    sorted(address_claims,key=canonical), sorted(exact_attrs,key=canonical)]
         oid = key("so1",rid,self.edition,checksum(content))
+        if interval_issue == "invalid_applicable_interval" and state == "active":
+            state, scope = "unknown", "explicit"
+        self.last_state = state
         if oid in self.observations:
             self.observations[oid] += 1
+            if oid in self.embedded_unknown and state == "active":
+                self.embedded_unknown.remove(oid)
+                for buffered in self.w.buffers["source_observation"]:
+                    if buffered["source_observation_id"] == oid:
+                        buffered["record_state"] = state
+                        buffered["state_basis"] = scope
+                        break
+                else:
+                    self.w.db.execute(
+                        "update source_observation set record_state=?, state_basis=? where source_observation_id=?",
+                        [state, scope, oid],
+                    )
             return oid
         self.observations[oid] = 1
+        if origin == "embedded_endpoint" and state != "active" and self.product != "cqc/deactivated_locations":
+            self.embedded_unknown.add(oid)
         if issue:
             reason, fields = issue
             path = field(next(k for k in fields if text(row.get(k))))
             attrs.append((path,"observation_date_issue",1,"text",reason))
         if interval_issue:
             attrs.append(("Date", "observation_date_issue", 1, "text", interval_issue))
-            if interval_issue == "invalid_applicable_interval" and state == "active":
-                state, scope = "unknown", "explicit"
         self.w.add("source_observation", source_observation_id=oid, source_record_id=rid,
                    source_edition_id=self.edition,observation_origin=origin,source_locator=self.locator,
                    occurrence_count=1,record_kind=kind,native_class_code=text(row.get("role")) or text(row.get("record_class")),
@@ -264,6 +282,7 @@ class Facts:
     def product_rows(self, root, product, cache, source=None, metadata=None):
         self.product = product
         self.observations.clear()
+        self.embedded_unknown.clear()
         self.seen_assertions.clear()
         id_field, ns, kind, country = properties(product)
         prefix = product.split("/")[0]
@@ -311,6 +330,7 @@ class Facts:
         provider_field = "provider_name" if prefix=="rqia" else PROVIDERS.get(prefix,(None,None))[0]
         slots = [(field,row[field]) for field in (provider_field, *(f for f,_,_ in ODS_RELATIONS)) if field in row]
         oid = self.observe(rid,ns,owner,id_field,kind,slots=slots)
+        owner_state = self.last_state
         for field,code,meaning in ODS_RELATIONS:
             if text(row.get(field)):
                 dates = ({f"legal_{edge}_date":row.get(f"operator_legal_{edge}") for edge in ("start","end")}
@@ -336,6 +356,7 @@ class Facts:
         for k in ("address_1","address_2","address_3","town","postcode"):
             if "provider_"+k in provider:
                 provider[k]=provider.pop("provider_"+k)
-        target_obs=self.observe(target,pns,provider,None if prefix=="rqia" else field,"organisation","embedded_endpoint")
+        target_obs=self.observe(target,pns,provider,None if prefix=="rqia" else field,"organisation",
+                                "embedded_endpoint",owner_state=owner_state)
         self.relationship(rid,oid,target,field,None,"registered_provider_of_source_record",target_obs,
                           single=True,ended="deactivated" in self.product)

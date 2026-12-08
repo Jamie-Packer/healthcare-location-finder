@@ -201,7 +201,7 @@ def fingerprint():
     return sha256(json.dumps(contract(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-RECIPES = ["member-filter-1", "group-keywords-1", "keyword-stopwords-1", "match-input-1",
+RECIPES = ["member-filter-2", "group-keywords-1", "keyword-stopwords-1", "match-input-1",
            "scope-input-1", "name-norm-1", "uk-postcode-1", "source-record-set-1"]
 ENUMS = {
     "identity_basis": "native derived_endpoint", "record_state": "active inactive unknown",
@@ -255,6 +255,8 @@ TABLE_ENUMS = {
     ("identity_changes","change_reason"):"unchanged new_higher_ranked_anchor anchor_absent grouping_name_changed grouping_postcode_changed grouping_rule_changed membership_changed provider_text_changed fallback_became_usable fallback_became_unusable introduced absent unresolved_overlap",
     ("entity_changes","change_kind"):"added absent attributes_changed membership_changed provenance_changed rule_changed",
     ("entity_changes","change_reason"):"native_fact_changed provider_text_changed classification_changed lookup_changed eligibility_changed membership_changed provenance_changed rule_changed introduced absent",
+    ("member-filter-1","evidence_table"):"source_observation source_name source_identifier entity_location",
+    ("group-member-detail-1","evidence_table"):"source_observation source_name source_identifier source_address source_relationship entity_location",
 }
 
 

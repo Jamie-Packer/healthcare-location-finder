@@ -2386,7 +2386,7 @@
     "group_member_detail": "Every native claim has a matching owner and build. Filtered joins use build and group together."
   },
   "rule_versions": [
-    "member-filter-1",
+    "member-filter-2",
     "group-keywords-1",
     "keyword-stopwords-1",
     "match-input-1",

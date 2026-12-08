@@ -654,3 +654,85 @@ def test_promotion_failure_emits_safe_cause_for_issue(tmp_path, monkeypatch):
         promote.main()
     assert "failure_detail=HTTPError HTTP 403" in (tmp_path / "outputs").read_text()
     assert "secret" not in (tmp_path / "outputs").read_text()
+
+
+def test_bridge_fetcher_rejects_malformed_projection_per_code(tmp_path, monkeypatch):
+    import requests
+
+    class Reply:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.payload
+
+    payloads = {
+        "W001": {"Organisation": {"OrgId": {"extension": "W001"}, "Name": "Good Site", "Status": "Active", "orgRecordClass": "RC2"}},
+        "W002": {"Organisation": {"OrgId": {"extension": "W002"}, "Name": "Bad Site", "Status": True, "orgRecordClass": "RC2"}},
+    }
+    monkeypatch.setattr(requests.Session, "get", lambda self, url, **kwargs: Reply(payloads[url.rsplit("/", 1)[-1]]))
+    entries = bridge.sweep(["W001", "W002"], {}, bridge.fetcher(), now=lambda: "2026-12-02T09:00:00Z")
+    assert entries["W001"]["lookup_outcome"] == "success_nonempty"
+    assert entries["W002"]["lookup_outcome"] == "failed"
+    path = tmp_path / "ord-artifact.json"
+    bridge.write_artifact(path, ["W001", "W002"], entries, branch="main")
+    loaded = bridge.load(path, ["W001", "W002"], branch="main")
+    assert loaded["W001"]["facts"]["name"] == "Good Site" and loaded["W002"]["facts"] is None
+
+
+def test_refresh_across_utc_midnight_uses_completion_evaluation_day(tmp_path, monkeypatch):
+    captured = {}
+
+    class DummyApi:
+        repo = "example/reference"
+        session = None
+
+        def pointer(self):
+            return None, None
+
+    def fake_acquire(session, raw, projected, previous, cache, today, **kwargs):
+        return {
+            "ods/ets": {"state": "included", "last_success_at": "2026-12-03T00:00:02+00:00"},
+        }
+
+    def fake_build(raw, out, **kwargs):
+        captured["now"] = kwargs["now"]
+        (tmp_path / "report.json").write_text(json.dumps({"action": "skip", "degradation_reasons": []}))
+        return None
+
+    monkeypatch.setattr(refresh, "acquire", fake_acquire)
+    monkeypatch.setattr(refresh, "migration_baseline", lambda api, root: None)
+    monkeypatch.setattr(refresh, "build", fake_build)
+    refresh.refresh(
+        DummyApi(),
+        tmp_path / "candidate",
+        tmp_path / "report.json",
+        now=datetime(2026, 12, 2, 23, 59, 58, tzinfo=timezone.utc),
+    )
+    assert captured["now"].date() == date(2026, 12, 3)
+
+
+def test_stage_release_cleans_up_starter_draft_assets(v2_release, tmp_path, monkeypatch):
+    api = Writer()
+    m = stable_metadata(v2_release)
+    root = tmp_path / "candidate"
+    root.mkdir()
+    for name in (*m["assets"], *m["metadata"]):
+        (root / name).write_bytes(b"fixture")
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps(m))
+    tag = release_tag(m["build_id"])
+    body = f"Reference build {m['build_id']}\n\nManifest SHA-256 {digest(manifest.read_bytes())}"
+    draft = api.create_draft(tag, m["commit"], body, prerelease=False)
+    draft["assets"]["reference_term.parquet"] = {"id": 999, "name": "reference_term.parquet", "size": 0, "state": "starter"}
+    deleted = []
+    api.delete_asset = lambda item: (deleted.append(item["name"]), draft["assets"].pop(item["name"], None))
+    monkeypatch.setattr(promote, "verify", lambda *args: m)
+    promote.stage_release(api, root, digest(manifest.read_bytes()), "stable", tmp_path / "scratch")
+    assert deleted == ["reference_term.parquet"]
+    assert not api.releases[tag]["draft"]

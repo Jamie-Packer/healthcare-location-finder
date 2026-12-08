@@ -5,13 +5,18 @@ from collections import Counter
 import hashlib
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 import streamlit as st
 
 from app import catalogue as reader
 from app.data import APP_VERSION, ReleaseUnavailable, STALE_CACHE_WARNING, ensure_data
 from ingest.v2.filters import canonical_filters
+from ingest.v2.identity import normalise
 from ingest.v2.release_io import READ_ERRORS, repository
+
+QUERY_ERRORS = READ_ERRORS + (duckdb.Error,)
+ENTITY_TYPE_LABELS = {"icb": "ICB", "hsc_trust_area": "HSC trust area"}
 
 GUIDE = """
 1. Choose a country or service, or search by name, area, postcode, organisation or code.
@@ -137,7 +142,7 @@ def _format_preview(preview):
     )
     frame["display_address"] = preview["display_address"]
     frame["health_area"] = preview["geographies"].map(
-        lambda value: _extract_geo(value, {"icb", "health_board", "hsc_trust"})
+        lambda value: _extract_geo(value, {"icb", "health_board", "hsc_trust_area"})
     )
     frame["organisation_names"] = org_lists.map(lambda names: " · ".join(names) if names else None)
     frame["member_record_count"] = preview["member_record_count"]
@@ -188,7 +193,9 @@ def country_menu():
 def discovery(catalogue, filters):
     text = st.text_input("Search", placeholder="Name, area, postcode, organisation or code", max_chars=160).strip()
     if not text:
-        return
+        return True
+    if not normalise(text):
+        return False
     base_filters = canonical_filters(filters)
     choices = find(catalogue, catalogue.manifest_sha256, text, base_filters)
     names = Counter(row[6] for row in choices if row[1] == "organisation" and row[6])
@@ -199,7 +206,8 @@ def discovery(catalogue, filters):
         facet = {"organisation": "organisation", "postcode": "postcode", "country": "country"}.get(kind, "area")
         value = {"postcode": code, "country": name}.get(facet, eid)
         suffix = f" ({code})" if code and code != name else ""
-        base_label = f"{name}{suffix} · {kind.replace('_', ' ').capitalize()}"
+        kind_label = ENTITY_TYPE_LABELS.get(kind, kind.replace("_", " ").capitalize())
+        base_label = f"{name}{suffix} · {kind_label}"
         raw_labels[eid] = (base_label, facet, [value], name_key, name, site_count)
 
     label_counts = Counter(item[0] for item in raw_labels.values())
@@ -236,8 +244,9 @@ def discovery(catalogue, filters):
                 matches = reader.same_name(catalogue, picked[1], from_key(base_filters))
                 values = [oid for oid, _, _, _ in matches]
             filters[facet] = values
-            return
+            return True
     filters["text"] = text
+    return True
 
 
 def column_picker():
@@ -293,22 +302,30 @@ def show_details(catalogue, filters, group, location_name=None):
                 )
                 deduped = orgs.drop_duplicates(subset=["organisation_id", "Role", "Reported by", "Status"])
                 cols = ["Organisation", "Role", "Reported by"]
-                if deduped["Organisation"].duplicated().any():
+                if deduped.groupby("Organisation")["organisation_id"].nunique().gt(1).any():
                     cols.insert(1, "ID")
                 if not deduped["current_eligible"].all():
                     cols.append("Status")
                 st.dataframe(deduped[cols], hide_index=True, width="stretch")
 
-            if st.checkbox("Show full register details (names, codes, addresses and dates)", key=f"raw-details-{group}"):
+            if st.checkbox("Show full register details (names, codes and addresses)", key=f"raw-details-{group}"):
                 fields = facts[facts.detail_kind.isin(DETAIL_LABELS)].copy()
                 fields["Source record"] = fields.source_record_id.map(record_codes).fillna(fields.source_record_id)
                 fields["Field"] = fields.detail_kind.map(DETAIL_LABELS)
                 fields.loc[(fields.detail_kind == "name") & ~fields.current_eligible, "Field"] = "Other recorded name"
                 fields.loc[(fields.detail_kind == "organisation_assertion") & ~fields.current_eligible, "Field"] = "Earlier or uncertain organisation link"
+                fields.loc[(fields.detail_kind == "geography") & ~fields.current_eligible, "Field"] = "Earlier or uncertain area"
                 fields["Recorded value"] = fields.value_text
+                category_rows = fields.detail_kind == "category"
+                fields.loc[category_rows, "Recorded value"] = fields.loc[category_rows, "value_text"].map(
+                    lambda value: CATEGORIES.get(value, value)
+                )
                 association = fields.detail_kind == "organisation_assertion"
                 fields.loc[association, "Recorded value"] = fields.loc[association, "value_text"].str.cat(
-                    fields.loc[association, "relation_kind"].fillna("").str.replace("_", " "), sep=" · ")
+                    fields.loc[association, "relation_kind"].map(
+                        lambda value: RELATION_LABELS.get(value, str(value).replace("_", " ").capitalize())
+                        if pd.notna(value) and value else "Associated organisation"
+                    ), sep=" · ")
                 st.dataframe(fields[["Source record", "Field", "Recorded value"]].drop_duplicates(),
                              hide_index=True, width="stretch")
                 witnesses = facts[facts.detail_kind == "filter_witness"]
@@ -322,7 +339,7 @@ def show_details(catalogue, filters, group, location_name=None):
                 ids = facts.loc[facts.evidence_table == "source_relationship", "evidence_id"].dropna().unique()
                 if len(ids) and st.checkbox("Show original relationship dates", key=f"claims-{group}"):
                     st.dataframe(reader.related_claims(catalogue, group, ids), hide_index=True, width="stretch")
-        except READ_ERRORS:
+        except QUERY_ERRORS:
             st.error("The linked organisations could not be verified or loaded.")
 
 
@@ -354,7 +371,7 @@ def downloads(catalogue, filters, group, total):
                     st.session_state["prepared_export"] = reader.exports(
                         catalogue, filters, selection, False, include_excel
                     )
-            except READ_ERRORS:
+            except QUERY_ERRORS:
                 st.error("The export could not be prepared from the verified build.")
 
         prepared = st.session_state.get("prepared_export")
@@ -409,10 +426,18 @@ def render():
         st.html('<div class="field-label">Country</div>')
         countries = country_menu()
     filters = {"country": countries, "category": categories or []}
-    discovery(catalogue, filters)
-    stored = canonical_filters(filters)
-    filter_key = hashlib.sha256(repr(stored).encode()).hexdigest()
-    count, preview = results(catalogue, catalogue.manifest_sha256, stored)
+    try:
+        searchable = discovery(catalogue, filters)
+        if not searchable:
+            st.info("No locations found. Try a shorter name, a postcode or fewer filters.")
+            st.session_state.pop("prepared_export", None)
+            return
+        stored = canonical_filters(filters)
+        filter_key = hashlib.sha256(repr(stored).encode()).hexdigest()
+        count, preview = results(catalogue, catalogue.manifest_sha256, stored)
+    except QUERY_ERRORS:
+        st.error("The reference catalogue could not be verified or queried.")
+        return
     if not count:
         st.info("No locations found. Try a shorter name, a postcode or fewer filters.")
         st.session_state.pop("prepared_export", None)

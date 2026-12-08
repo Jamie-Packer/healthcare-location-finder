@@ -377,7 +377,7 @@ Evidence table and ID bind a valid decision side or tested component.
 
 ## reference-term-1
 
-
+Exact projection value, field and claim owner are required. Historical paths retain source evidence and are opt-in.
 
 | Field | Type | References | Allowed values |
 |---|---|---|---|
@@ -433,7 +433,7 @@ Evidence table and ID bind a valid decision side or tested component.
 
 ## group-member-detail-1
 
-
+Every native claim has a matching owner and build. Filtered joins use build and group together.
 
 | Field | Type | References | Allowed values |
 |---|---|---|---|
@@ -442,7 +442,7 @@ Evidence table and ID bind a valid decision side or tested component.
 | source_record_id | T? |  |  |
 | source_observation_id | T? |  |  |
 | detail_kind | T! |  |  |
-| evidence_table | T? |  | source_record, source_observation, source_name, source_identifier, source_address, source_attribute, source_relationship |
+| evidence_table | T? |  | source_observation, source_name, source_identifier, source_address, source_relationship, entity_location |
 | evidence_id | T? |  |  |
 | native_label | T? |  |  |
 | value_text | T! |  |  |
@@ -465,7 +465,7 @@ Evidence table and ID bind a valid decision side or tested component.
 | facet | T! |  |  |
 | facet_value | T! |  |  |
 | term_text | T! |  |  |
-| evidence_table | T! |  | source_record, source_observation, source_name, source_identifier, source_address, source_attribute, source_relationship |
+| evidence_table | T! |  | source_observation, source_name, source_identifier, entity_location |
 | evidence_id | T! |  |  |
 | address_id | T? |  |  |
 | term_normalised | T? |  |  |

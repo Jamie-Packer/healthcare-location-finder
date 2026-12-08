@@ -10,8 +10,10 @@ import duckdb
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
+from ingest.channel import digest
 from ingest.v2.filters import FILTER_VERSION, canonical_filters, qualifying_routes, witnesses
 from ingest.v2.identity import normalise, postcode
+from ingest.v2.package import checked_asset
 from ingest.v2.storage import literal
 
 MAX_DETAIL_ROWS = 200_000
@@ -222,7 +224,7 @@ def historical_records(catalogue, text):
                 where source_observation_id in (select source_observation_id from matched)
             )
             select coalesce(n.name_text, m.fallback_name) as location,
-                   a.postcode, a.town, o.service_category, o.record_kind,
+                   a.postcode, a.town, o.service_category, o.record_kind, o.record_state,
                    e.source_product_id, r.native_identifier as code,
                    case when o.registration_start_date is not null or o.registration_end_date is not null then o.registration_start_date
                         when o.operational_start_date is not null or o.operational_end_date is not null then o.operational_start_date
@@ -246,7 +248,7 @@ def historical_records(catalogue, text):
                      starts_with(coalesce(norm(coalesce(n.name_text, m.fallback_name)), ''), ?) desc,
                      contains(coalesce(norm(coalesce(n.name_text, m.fallback_name)), ''), ?) desc,
                      end_date desc nulls last, location, code
-            limit 100""",
+            limit 101""",
             [value, text.strip().upper(), postcode(text), value, value, value]).df()
 
 
@@ -320,6 +322,13 @@ def exports(catalogue, filters, selection, include_detail, include_excel):
     tables = ["member_filter", "location_group_export"]
     if include_detail:
         tables.append("group_member_detail")
+    assets = catalogue.manifest.get("assets")
+    if assets:
+        manifest_path = catalogue.root / "manifest.json"
+        if digest(manifest_path.read_bytes()) != catalogue.manifest_sha256:
+            raise ValueError("Cached manifest has changed")
+        for name in tables:
+            checked_asset(catalogue.asset(name), assets[name + ".parquet"])
     with query(catalogue, *tables) as db, TemporaryDirectory() as tmp:
         scope(db, filters, selection)
         summary_sql = f"select * from summary order by {SUMMARY_ORDER}"

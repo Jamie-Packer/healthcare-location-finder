@@ -85,7 +85,7 @@ def bridge_input(api, raw, projected, cache, root, branch, today):
 
 
 def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=False, now=None, overrides=None):
-    now = now or datetime.now(timezone.utc)
+    started = now or datetime.now(timezone.utc)
     out.parent.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(prefix="refresh-",dir=out.parent) as tmp, http_session() as session:
         root = Path(tmp)
@@ -102,15 +102,23 @@ def refresh(api, out, report, *, branch="main", bridge_enabled=False, force=Fals
                 cache = root/"unavailable"
                 print("Prior source cache could not be verified.",flush=True)
         raw, projected = root/"raw", root/"projected"
-        acquisitions = acquire(session,raw,projected,previous,cache,now.date(), overrides=overrides, diagnostics=report)
+        acquisitions = acquire(session,raw,projected,previous,cache,started.date(), overrides=overrides, diagnostics=report)
+        evaluation_now = now or datetime.now(timezone.utc)
+        latest_included = max(
+            (datetime.fromisoformat(r["last_success_at"]) for r in acquisitions.values()
+             if r.get("state") == "included" and r.get("last_success_at")),
+            default=evaluation_now,
+        )
+        if latest_included > evaluation_now:
+            evaluation_now = latest_included
         bridge_path = None
         acquisition_warnings = []
         if bridge_enabled:
-            bridge_path, acquisition_warnings = bridge_input(api, raw, projected, cache, root, branch, now.date())
+            bridge_path, acquisition_warnings = bridge_input(api, raw, projected, cache, root, branch, evaluation_now.date())
         def baseline():
             return comparison(api,tag,previous,prior) if previous else (prior if tag else None)
         v1 = migration_baseline(api,root/"legacy") if tag is None else None
-        identifier = build(raw,out,v1=v1,bridge=bridge_path,now=now,projected=projected,
+        identifier = build(raw,out,v1=v1,bridge=bridge_path,now=evaluation_now,projected=projected,
                            acquisitions=acquisitions,accepted=previous,baseline=baseline,
                            diagnostics=report,force=force,overrides=overrides,bridge_enabled=bridge_enabled,
                            acquisition_warnings=acquisition_warnings)

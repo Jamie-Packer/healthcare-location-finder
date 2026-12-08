@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 432" role="img" aria-labelledby="tables-title tables-desc" style="width:100%;max-width:820px;height:auto;display:block;margin:0.75rem auto">
-  <title id="tables-title">Core serving tables explained with cardinalities</title>
-  <desc id="tables-desc">Plain-English diagram of the five core serving tables and their exact cardinalities. One source_edition file supplies many rows in group_member_detail. Many rows in group_member_detail roll up into one location_group_export row. Each group_member_detail row optionally links to zero or one organisation row (creating a many-to-many link between locations and organisations). One location_group_export row has many searchable entries in member_filter and search_entity.</desc>
+  <title id="tables-title">Key tables explained with relationships</title>
+  <desc id="tables-desc">Plain-English diagram of the key tables used by the app. Each source_edition file supplies register claims in group_member_detail indirectly via source_observation. Many rows in group_member_detail roll up into one location_group_export row. Each group_member_detail row optionally links to zero or one organisation row (creating a many-to-many link between locations and organisations). The member_filter and search_entity tables index searchable names, postcodes, areas and organisations for location_group_export.</desc>
   <defs>
     <marker id="tbl-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,1.5 L8.5,5 L0,8.5 z" fill="#b9a17b"/>
@@ -54,13 +54,13 @@
     <text x="600" y="146" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">register claims for a place.</text>
   </g>
 
-  <!-- Connector 1: source_edition (1) -> (many) group_member_detail -->
-  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow)">
+  <!-- Connector 1: source_edition -> (indirect via observation) group_member_detail -->
+  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-dasharray="4 3" stroke-linecap="round" marker-end="url(#tbl-arrow)">
     <line x1="234" y1="102" x2="298" y2="102"/>
   </g>
-  <rect x="242" y="74" width="54" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
-  <text x="269" y="88" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1 : N</text>
-  <text x="269" y="120" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">supplies</text>
+  <rect x="239" y="74" width="60" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
+  <text x="269" y="88" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="9.5" font-weight="600" text-anchor="middle">via obs.</text>
+  <text x="269" y="120" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">provenance</text>
 
   <!-- Connector 2: group_member_detail (many) -> (1) location_group_export -->
   <g fill="none" stroke="#d4a24c" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow-gold)">
@@ -104,15 +104,15 @@
   <text x="314" y="214" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">N : 0..1</text>
   <text x="376" y="214" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10.5">links with role</text>
 
-  <!-- Connector 4: location_group_export (1) -> (many) member_filter & search_entity -->
+  <!-- Connector 4: location_group_export <-> member_filter & search_entity -->
   <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow)">
     <line x1="691" y1="180" x2="691" y2="240"/>
   </g>
-  <rect x="615" y="200" width="66" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
-  <text x="648" y="214" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">1 : N</text>
-  <text x="703" y="214" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10.5">indexed terms</text>
+  <rect x="612" y="200" width="72" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
+  <text x="648" y="214" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10" font-weight="600" text-anchor="middle">indexed by</text>
+  <text x="703" y="214" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10.5">search terms</text>
 
   <!-- Bottom note -->
   <rect x="24" y="394" width="772" height="26" rx="6" fill="#25221e"/>
-  <text x="410" y="411" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11" text-anchor="middle">These 5 serving tables are what the app queries directly (out of 24 Parquet tables in the full GitHub release). Switch to "Detailed ERD" for keys.</text>
+  <text x="410" y="411" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11" text-anchor="middle">Key tables used by the app (out of 24 Parquet tables in the full GitHub release). Switch to "Detailed ERD" for keys.</text>
 </svg>

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 import streamlit as st
 
@@ -11,6 +12,7 @@ from app.search import CATEGORIES, releases_url
 from ingest.contract import attribution_markdown
 from ingest.v2.release_io import READ_ERRORS
 
+QUERY_ERRORS = READ_ERRORS + (duckdb.Error,)
 ASSETS = Path(__file__).parent / "assets"
 
 PRODUCT_INFO = {
@@ -24,7 +26,7 @@ PRODUCT_INFO = {
     "ods/epraccur": ("NHS England ODS", "Welsh GP practices"),
     "ods/niorg": ("NHS England ODS", "Northern Ireland organisations"),
     "ods/npraccur": ("NHS England ODS", "Northern Ireland GP practices"),
-    "ods/ord_bridge": ("NHS England ODS", "Organisation role details"),
+    "ord/organisation": ("NHS England ODS", "Organisation role details"),
     "cqc/locations": ("Care Quality Commission", "Active locations (England)"),
     "cqc/deactivated_locations": ("Care Quality Commission", "Deactivated locations (England)"),
     "ciw/services": ("Care Inspectorate Wales", "Regulated services"),
@@ -58,6 +60,8 @@ STATE_LABELS = {
 def _product_parts(product: str) -> tuple[str, str]:
     if product in PRODUCT_INFO:
         return PRODUCT_INFO[product]
+    if product.startswith("ord/"):
+        return PRODUCT_INFO["ord/organisation"]
     prefix, _, rest = product.partition("/")
     return (prefix.upper(), rest or product)
 
@@ -74,7 +78,20 @@ def _describe_degradation(reason: str) -> str:
                 return f"{label}: unavailable for this build and left out of this snapshot."
             return f"{label}: {detail}."
     if reason.startswith("ORD "):
-        return f"Optional NHS England organisation role checks: {reason.removeprefix('ORD ')}."
+        rest = reason.removeprefix("ORD ")
+        replacements = (
+            ("checks success_empty:", "checks returned no extra details for"),
+            ("checks not_attempted:", "checks were not attempted for"),
+            ("checks failed:", "checks failed for"),
+            ("enrichment: degraded", "some optional role checks were incomplete or older than usual"),
+            ("enrichment: unavailable", "optional role checks were unavailable for this build"),
+        )
+        for raw, plain in replacements:
+            if rest.startswith(raw):
+                suffix = rest.removeprefix(raw).strip()
+                return (f"Optional NHS England organisation role checks: {plain} {suffix} codes."
+                        if raw.startswith("checks ") else f"Optional NHS England organisation role checks: {plain}.")
+        return f"Optional NHS England organisation role checks: {rest}."
     return reason
 
 
@@ -100,11 +117,15 @@ def _format_historical(frame: pd.DataFrame) -> pd.DataFrame:
         else ("CQC" if p == "cqc/locations" else _product_parts(str(p))[0])
     )
     out["Code"] = frame["code"].fillna("Not recorded")
+    if "record_state" in frame.columns:
+        out["Status"] = frame["record_state"].map(
+            lambda value: "Closed" if value == "inactive" else ("Earlier snapshot" if value == "active" else "Uncertain")
+        )
     out["Start date"] = frame["start_date"].map(lambda v: _format_date(v) if pd.notna(v) else "Not recorded")
     out["End date"] = frame["end_date"].map(lambda v: _format_date(v) if pd.notna(v) else "Not recorded")
     out["Date type"] = [
         "ODS legal (1974 default)"
-        if product == "ods/npraccur" and _format_date(start) == "1974-04-01"
+        if product in ("ods/npraccur", "ods/epraccur") and _format_date(start) == "1974-04-01"
         else (str(basis) if pd.notna(basis) and basis else "Not recorded")
         for product, start, basis in zip(frame["source_product_id"], frame["start_date"], frame["date_basis"])
     ]
@@ -169,7 +190,7 @@ def _render_how_to_use(catalogue) -> None:
   geography fields separate, and you can view County and Local authority separately via **Columns**.
 - **Spreadsheet tips:** When opening a CSV in Excel, import register codes as text so leading
   zeroes are not removed.
-- **Full dataset:** Both CSV and Excel exports include every matching location in your search.
+- **Full dataset:** CSV exports include every matching location in your search, and optional Excel workbooks support up to 200,000 rows.
   {full_dataset_note}
 """)
 
@@ -180,7 +201,7 @@ When you download results from the app, you receive up to three files:
 | File | What it contains |
 | --- | --- |
 | `groups.csv` | One row per matching location, with its representative name, address, service types, organisations and codes. |
-| `locations.xlsx` | Optional. An Excel workbook containing the exported locations and filter summary. |
+| `locations.xlsx` | Optional (up to 200,000 rows). An Excel workbook containing the exported locations and filter summary. |
 | `selection.json` | Records the catalogue build ID and the exact filters used for your download. |
 
 ##### Key columns in `groups.csv`
@@ -227,15 +248,15 @@ register a service while a different NHS body pays for ("commissions") it.
     if diagram_level == "Detailed ERD":
         st.image(ASSETS / "relationships_erd.svg", width="stretch")
         st.caption(
-            "Crow's-foot diagram of the 4 core serving Parquet tables (out of 24 tables in the full "
-            "GitHub release). The app's groups.csv download comes directly from "
-            "location_group_export.parquet."
+            "Crow's-foot diagram of key Parquet tables (location_group_export, group_member_detail, "
+            "organisation and source_edition, out of 24 tables in the full GitHub release). The app's "
+            "groups.csv download comes directly from location_group_export.parquet."
         )
     elif diagram_level == "Tables explained":
         st.image(ASSETS / "relationships_tables.svg", width="stretch")
         st.caption(
-            "Plain-English summary of the 5 core serving tables, what one row represents in each, "
-            "and how many rows connect on each side."
+            "Plain-English summary of the key tables powering Search, Linked organisations and downloads, "
+            "what one row represents in each, and how they connect."
         )
     else:
         st.image(ASSETS / "relationships.svg", width="stretch")
@@ -338,10 +359,11 @@ def _render_build_status(catalogue) -> None:
     sources = manifest.get("sources", [])
     publishers = {_product_parts(p["product"])[0] for p in sources}
 
+    loaded_count = sum(1 for p in sources if p.get("state") != "omitted")
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Evaluated (UTC)", _format_date(manifest.get("evaluation_date")))
     col2.metric("Publishers", len(publishers))
-    col3.metric("Source files loaded", len(sources))
+    col3.metric("Source files loaded", loaded_count)
     col4.metric("Source lookups", str(manifest.get("enrichment_state") or "-").replace("_", " ").capitalize())
     st.caption(f"Build ID: `{manifest.get('build_id', '-')}`")
 
@@ -372,8 +394,9 @@ def _render_history(catalogue) -> None:
     st.markdown(
         "The main Search page shows **current** locations as of this build's evaluation date. "
         "Use the search below to check closed or inactive locations published by public registers. "
-        "Today this covers closed English Care Quality Commission (CQC) and NHS England ODS records "
-        "(registers in Wales, Scotland and Northern Ireland only publish current snapshots)."
+        "Today this covers closed Care Quality Commission (CQC) locations in England and closed NHS "
+        "England ODS records across England, Wales and Northern Ireland. Devolved care inspectorates "
+        "(CIW, Care Inspectorate and RQIA) and Public Health Scotland publish current snapshots only."
     )
 
     if catalogue is None:
@@ -391,17 +414,20 @@ def _render_history(catalogue) -> None:
                 if matches is None or matches.empty:
                     st.info("No matching older records found.")
                 else:
-                    if len(matches) >= 100:
+                    truncated = len(matches) > 100
+                    shown = matches.iloc[:100] if truncated else matches
+                    if truncated:
                         st.caption(
                             "Showing the first 100 matching older records. "
                             "Try a more specific name, postcode or code to narrow the list."
                         )
-                    st.dataframe(_format_historical(matches), hide_index=True, width="stretch")
+                    st.dataframe(_format_historical(shown), hide_index=True, width="stretch")
                     st.caption(
-                        "Dates follow each register's own date type (CQC registration dates or NHS ODS legal dates; "
-                        "ODS Northern Ireland GP practice files default missing start dates to 1974-04-01)."
+                        "Dates follow each register's own date type (CQC registration dates, NHS ODS legal dates "
+                        "or operational dates; ODS Welsh and Northern Ireland GP practice files default missing "
+                        "start dates to 1974-04-01)."
                     )
-            except READ_ERRORS:
+            except QUERY_ERRORS:
                 st.error("The older records could not be verified or loaded.")
 
     with st.expander("How dates and closures are assessed"):
@@ -459,4 +485,5 @@ def render() -> None:
         _render_history(catalogue)
 
 
-render()
+if __name__ == "__main__":
+    render()

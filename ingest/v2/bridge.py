@@ -230,7 +230,9 @@ def fetcher():
                 response.raise_for_status()
                 if response.status_code==204:
                     return None,None
-                return project(response.json(),code),None
+                facts = project(response.json(),code)
+                check_projection(facts)
+                return facts,None
             except Exception as exc:
                 transient=isinstance(exc,(requests.Timeout,requests.ConnectionError)) or (
                     isinstance(exc,requests.HTTPError) and exc.response is not None and (exc.response.status_code==429 or exc.response.status_code>=500))

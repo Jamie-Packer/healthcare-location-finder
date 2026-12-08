@@ -37,8 +37,16 @@ class Catalogue:
         return verified_asset(self.root, self.manifest_sha256, table, self.release_tag, self.repo)
 
 
+def _stat_stamp(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns, info.st_ino)
+
+
 @st.cache_resource(show_spinner=False)
-def verified_asset(root, manifest_sha, table, release_tag=None, repo=None):
+def _verified_asset_cached(root, manifest_sha, table, release_tag, repo, manifest_stamp, file_stamp):
     raw = (root / "manifest.json").read_bytes()
     if digest(raw) != manifest_sha:
         raise ValueError("Cached manifest has changed")
@@ -54,6 +62,18 @@ def verified_asset(root, manifest_sha, table, release_tag=None, repo=None):
         with requests.Session() as session:
             download(session, asset_url(repo, release_tag, name), path, expected=record)
     return path
+
+
+def verified_asset(root, manifest_sha, table, release_tag=None, repo=None):
+    return _verified_asset_cached(
+        root,
+        manifest_sha,
+        table,
+        release_tag,
+        repo,
+        _stat_stamp(root / "manifest.json"),
+        _stat_stamp(root / (table + ".parquet")),
+    )
 
 
 def cache_dir():
@@ -76,7 +96,7 @@ def cached_binding(db):
     if row is None:
         return None, None
     raw = row[0]
-    pointer = parse_pointer(raw)
+    pointer = parse_pointer(raw, supported=False)
     return raw, (pointer["promotion_sequence"], digest(raw))
 
 

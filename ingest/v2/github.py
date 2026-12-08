@@ -79,6 +79,12 @@ class GitHub:
             raise PipelineError("Unexpected release inventory")
         return {item["name"]: item for item in items}
 
+    def delete_asset(self, item):
+        ident = int(item["id"])
+        response = self.session.delete(f"{API}/repos/{self.repo}/releases/assets/{ident}", timeout=(15, 90))
+        if response.status_code != 404:
+            response.raise_for_status()
+
     def upload(self, release, path):
         release_id = int(release["id"])
         with path.open("rb") as handle, self.session.post(

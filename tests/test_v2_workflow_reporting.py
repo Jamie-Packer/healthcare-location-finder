@@ -29,6 +29,7 @@ def javascript(source):
     ("schedule", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success", "DEGRADED": "true", "REASONS": "ods/ets: cached"}, "prepared", ["comment", "failed"], "ods/ets: cached"),
     ("schedule", {"BUILD_RESULT": "success"}, "skip", ["comment", "close"], "Closing"),
     ("workflow_dispatch", {"BUILD_RESULT": "success"}, "prepared", [], ""),
+    ("workflow_dispatch", {"BUILD_RESULT": "success"}, "skip", [], ""),
     ("workflow_dispatch", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success"}, "prepared", [], ""),
     ("schedule", {"BUILD_RESULT": "success", "PROMOTE_RESULT": "success"}, "prepared", ["comment", "close"], "Closing"),
     ("workflow_dispatch", {"REVIEWED_RESULT": "success"}, "", ["comment", "close"], "Closing"),
@@ -88,3 +89,9 @@ def test_failure_and_review_outputs_are_wired_through_jobs():
     assert "github.event_name == 'schedule'" in env["REVIEW_REQUIRED"]
     assert promotion["jobs"]["promote"]["outputs"]["failure_detail"] == "${{ steps.publish.outputs.failure_detail }}"
     assert promotion["on"]["workflow_call"]["outputs"]["failure_detail"]["value"] == "${{ jobs.promote.outputs.failure_detail }}"
+    reviewed_if = refresh["reviewed"]["if"]
+    assert "REFERENCE_V2_PROMOTION_ENABLED == 'true'" in reviewed_if
+    assert "REFERENCE_V2_PUBLISHER_BRANCH" in reviewed_if
+    prepare_env = next(step["env"] for step in refresh["build"]["steps"] if step.get("id") == "prepare")
+    assert "inputs.accept_source_change" not in prepare_env["SOURCE_CHANGE_REASON"]
+    assert "inputs.reason" in prepare_env["SOURCE_CHANGE_REASON"]

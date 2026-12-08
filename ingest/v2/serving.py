@@ -92,8 +92,9 @@ def interfaces(db, build):
             n.{field},{norm},{issuer},'{ {"identifier":"issuer-1","postcode":"uk-postcode-1"}.get(kind,"name-norm-1") }',
             null,false,true,to_json([n.source_field,n.{role}]) from {table} n
             join historical_observations using(source_observation_id)
-            join source_observation o using(source_observation_id) left join location_record l using(source_record_id)
-            left join organisation_record m using(source_record_id)
+            join source_observation o using(source_observation_id)
+            left join location_record l on l.source_record_id=o.source_record_id and o.record_kind<>'organisation'
+            left join organisation_record m on m.source_record_id=o.source_record_id and o.record_kind='organisation'
             left join search_entity e on e.entity_id=coalesce('location:'||l.location_group_id,'org:'||m.organisation_id)
             where n.{field} is not null {name_filter}""")
     def key_args(fields):

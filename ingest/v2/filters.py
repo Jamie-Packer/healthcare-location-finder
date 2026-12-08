@@ -26,12 +26,15 @@ def index_query(build):
         union all select m.*, 'group',m.location_group_id,g.display_name,
                'source_observation',m.source_observation_id,null
         from members m join location_group g using(location_group_id)
-        union all select m.*,
+        union all select m.reference_build_id, m.location_group_id, m.source_record_id,
+        coalesce(r.subject_observation_id, a.source_observation_id, l.evidence_observation_id, m.source_observation_id),
         case when e.entity_type='country' then 'country' when e.entity_type='organisation' then 'organisation'
         when e.entity_type='postcode' then 'postcode' else 'area' end,
         case e.entity_type when 'postcode' then e.code when 'country' then e.display_name else e.entity_id end,
         case when e.entity_type='postcode' then e.code else e.display_name end,
         'entity_location',l.entity_location_id,l.source_address_id from entity_location l join search_entity e using(entity_id)
+        left join source_relationship r using(assertion_id)
+        left join source_address a using(source_address_id)
         join members m on m.location_group_id=l.location_group_id and m.source_record_id=l.source_record_id
         where l.current_eligible and l.association_type<>'self')"""
 
