@@ -71,13 +71,18 @@ def test_v1_staging_filters_pinned_lookup_without_discarding_source_records(tmp_
         assert rows and not any(row[0].startswith('BT') for row in rows)
 
 
+def _append_csv(path: Path, row: list) -> None:
+    terminator = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+    with path.open("a", newline="", encoding="utf-8") as handle:
+        csv.writer(handle, lineterminator=terminator).writerow(row)
+
+
 def test_actual_v1_exports_keep_bt_records_and_never_repeat_old_area_links(tmp_path, monkeypatch):
     raw = tmp_path/'raw'
     shutil.copytree(ROOT/'dbt/fixtures', raw)
-    with (raw/'ods/ets.csv').open('a', newline='', encoding='utf-8') as f:
-        row = [''] * 27
-        row[0],row[1],row[4],row[7],row[9] = 'NIX01','Cross-border Clinic','1 Native Road','Native Town','BT1 1AA'
-        csv.writer(f).writerow(row)
+    row = [''] * 27
+    row[0],row[1],row[4],row[7],row[9] = 'NIX01','Cross-border Clinic','1 Native Road','Native Town','BT1 1AA'
+    _append_csv(raw/'ods/ets.csv', row)
     database, mart = tmp_path/'v1.duckdb', tmp_path/'mart'
     monkeypatch.setenv('LOCATIONS_DUCKDB', str(database))
     monkeypatch.setenv('MART_DIR', str(mart))
@@ -111,12 +116,10 @@ def ni_release(tmp_path_factory):
     raw = root/'raw'
     shutil.copytree(ROOT/'dbt/fixtures', raw)
     # The boundary follows the address, including a multi-country ODS product.
-    with (raw/'ods/ets.csv').open('a', newline='', encoding='utf-8') as f:
-        row = [''] * 27
-        row[0], row[1], row[4], row[7], row[9] = 'NIX01', 'Cross-border Clinic', '1 Native Road', 'Native Town', 'BT1 1AA'
-        csv.writer(f).writerow(row)
-    with (raw/'ons/postcodes.csv').open('a', newline='', encoding='utf-8') as f:
-        csv.writer(f).writerow(['BT11AA','N92000002','','','NI-EXCLUDED-AREA','','NI-EXCLUDED-HEALTH',True])
+    row = [''] * 27
+    row[0], row[1], row[4], row[7], row[9] = 'NIX01', 'Cross-border Clinic', '1 Native Road', 'Native Town', 'BT1 1AA'
+    _append_csv(raw/'ods/ets.csv', row)
+    _append_csv(raw/'ons/postcodes.csv', ['BT11AA','N92000002','','','NI-EXCLUDED-AREA','','NI-EXCLUDED-HEALTH',True])
     release = root/'release'
     build(raw, release, fixtures=True, now=datetime(2026,12,2,tzinfo=timezone.utc))
     return release
