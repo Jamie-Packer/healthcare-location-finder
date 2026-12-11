@@ -62,6 +62,46 @@ def test_rqia_reads_the_header_below_the_title(tmp_path: Path):
     assert "A Person" not in row.values()
 
 
+def test_rqia_reads_opendatani_fallback_layout(tmp_path: Path):
+    source = tmp_path / "rqia_opendatani.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "OpenData"
+    sheet.append([
+        "Service Name", "Address Line1", "Address Line2", "Town", "Postcode",
+        "Phone", "Service Type", "Max Approved Places", "Categories of Care",
+        "Conditions (As per Certificate)", "Current Manager", "Provider", "Last Inspected",
+    ])
+    sheet.append([
+        "Example Care\xa0(021098)", "10 High Street", None, "Belfast", "BT9 7AS",
+        "02890123456", "Adult Placement Agency (APA)", None, None, None,
+        "A Manager", "Example Provider", "2026-03-24",
+    ])
+    sheet.append([
+        "Example Nursing (11223)", "20 Main Road", "Suite 2", "Lisburn", "BT28 3EX",
+        "02892660801", "Nursing (NH)", 30, "NH-I", "Conditions",
+        "Another Manager", "Example Provider", "2026-06-30",
+    ])
+    sheet.append([
+        "Example Day Centre\xa0(11090)", "30 Park Road", None, "Antrim", "BT41 4AB",
+        "02894416530", "Day Care Setting (DCS)", 10, None, None,
+        "Day Manager", "Example Provider", "2026-09-01",
+    ])
+    workbook.save(source)
+    dest = tmp_path / "out.csv"
+    assert convert_rqia(source, dest) == 2
+    with dest.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[0]["service_id"] == "021098"
+    assert rows[0]["name"] == "Example Care"
+    assert rows[0]["category"] == "Adult Placement Agency (APA)"
+    assert rows[0]["max_approved_places"] == ""
+    assert rows[1]["service_id"] == "11223"
+    assert rows[1]["name"] == "Example Nursing"
+    assert rows[1]["max_approved_places"] == "30"
+    assert all("Manager" not in v and "028" not in v for row in rows for v in row.values())
+
+
 def test_ckan_prefers_the_newest_csv():
     chosen = choose_ckan_resource(
         [

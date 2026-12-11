@@ -111,7 +111,17 @@ RQIA_FIELDS = {
     "Category": "category",
     "Provider": "provider_name",
 }
+RQIA_OPENDATA_FIELDS = {
+    "Service Name": "name",
+    "Address Line1": "address_1",
+    "Address Line2": "address_2",
+    "Town": "town",
+    "Postcode": "postcode",
+    "Service Type": "category",
+    "Provider": "provider_name",
+}
 RQIA_OPTIONAL_FIELDS = {"Max Approved Places": "max_approved_places"}
+RQIA_EMBEDDED_ID = re.compile(r"^(.*?)\s*\((\d+)\)\s*$")
 
 
 def _read_text(path: Path) -> str:
@@ -237,11 +247,13 @@ def convert_care_inspectorate(source: Path, dest: Path) -> int:
     return _write(dest, list(INSPECTORATE_COLUMNS.values()), rows)
 
 
-def _rqia_header(rows: list[tuple]) -> int | None:
+def _rqia_header(rows: list[tuple]) -> tuple[int, str] | None:
     for index, row in enumerate(rows[:15]):
         values = [_clean(cell) for cell in row]
         if "Service ID" in values and "Postcode" in values:
-            return index
+            return index, "rqia"
+        if "Service Name" in values and "Service Type" in values and "Postcode" in values:
+            return index, "opendatani"
     return None
 
 
@@ -254,16 +266,18 @@ def convert_rqia(source: Path, dest: Path) -> int:
         grid = [tuple(row) for row in sheet.iter_rows(values_only=True)]
     finally:
         workbook.close()
-    header_at = _rqia_header(grid)
-    if header_at is None:
+    located = _rqia_header(grid)
+    if located is None:
         raise SourceSchemaError("RQIA register has no Service ID header")
+    header_at, layout = located
     headers = [_clean(cell) for cell in grid[header_at]]
-    indexes = {label: headers.index(label) for label in RQIA_FIELDS if label in headers}
-    missing = [label for label in RQIA_FIELDS if label not in indexes]
+    required_fields = RQIA_FIELDS if layout == "rqia" else RQIA_OPENDATA_FIELDS
+    indexes = {label: headers.index(label) for label in required_fields if label in headers}
+    missing = [label for label in required_fields if label not in indexes]
     if missing:
         raise SourceSchemaError("RQIA register is missing " + ", ".join(missing))
     indexes.update({label:headers.index(label) for label in RQIA_OPTIONAL_FIELDS if label in headers})
-    fields = RQIA_FIELDS | RQIA_OPTIONAL_FIELDS
+    fields = required_fields | RQIA_OPTIONAL_FIELDS
     rows: list[dict[str, str]] = []
     for raw in grid[header_at + 1:]:
         record = {
@@ -272,6 +286,13 @@ def convert_rqia(source: Path, dest: Path) -> int:
                 (label, indexes[header]) for header, label in fields.items() if header in indexes
             )
         }
+        if layout == "opendatani":
+            match = RQIA_EMBEDDED_ID.match(_clean(record["name"]))
+            if match:
+                record["name"] = match.group(1).strip()
+                record["service_id"] = match.group(2)
+            else:
+                record["service_id"] = ""
         if not _clean(record["service_id"]):
             continue
         if record["category"].strip() not in RQIA_CATEGORIES:
@@ -279,7 +300,9 @@ def convert_rqia(source: Path, dest: Path) -> int:
         if not record.get("max_approved_places","").strip().isdecimal():
             record.pop("max_approved_places",None)
         rows.append(record)
-    return _write(dest, list(fields.values()), rows)
+    if layout == "opendatani" and not rows:
+        raise SourceSchemaError("RQIA OpenDataNI register has no embedded Service IDs")
+    return _write(dest, list((RQIA_FIELDS | RQIA_OPTIONAL_FIELDS).values()), rows)
 
 
 def _csv_records(source: Path, required: tuple[str, ...], label: str) -> list[dict[str, str]]:
