@@ -233,3 +233,41 @@ def test_cqc_space_filename_is_discovered_and_probed(encoded):
 def test_cqc_dates_reject_invalid_dates_and_folder_disagreement():
     assert cqc_file_date("https://www.cqc.org.uk/system/files/2026-12/32 December 2026 HSCA Active Locations.ods") is None
     assert cqc_file_date("https://www.cqc.org.uk/system/files/2026-11/01 December 2026 HSCA Active Locations.ods") is None
+
+
+def test_discover_rqia_falls_back_to_opendatani_on_timeout():
+    import requests
+    from ingest.sources import discover_rqia
+
+    class StubResponse:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._payload
+
+    class StubSession:
+        def get(self, url, **kwargs):
+            if "rqia.org.uk" in url:
+                raise requests.ConnectTimeout("timed out")
+            assert "admin.opendatani.gov.uk" in url
+            return StubResponse({
+                "success": True,
+                "result": {
+                    "resources": [
+                        {
+                            "name": "RQIA Registered Services December 2026",
+                            "format": "XLSX",
+                            "url": "https://admin.opendatani.gov.uk/download/rqia_registeredservices_01122026.xlsx",
+                            "last_modified": "2026-12-01T00:00:00",
+                        }
+                    ]
+                }
+            })
+
+    remote = discover_rqia(StubSession(), "rqia/services.csv")
+    assert remote.url.endswith("rqia_registeredservices_01122026.xlsx")
+    assert remote.publisher_date == "2026-12-01"

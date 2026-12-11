@@ -398,15 +398,19 @@ def discover_care_inspectorate(session: requests.Session, key: str) -> RemoteFil
 
 
 def discover_rqia(session: requests.Session, key: str) -> RemoteFile:
-    page = session.get("https://www.rqia.org.uk/register/", timeout=(30, 60))
-    page.raise_for_status()
-    for href in HREF.findall(page.text):
-        url = html.unescape(href)
-        if "all-registered-services.xlsx" not in url.lower():
-            continue
-        if url.startswith("/"):
-            url = "https://www.rqia.org.uk" + url
-        return RemoteFile(key=key, url=url)
+    try:
+        page = session.get("https://www.rqia.org.uk/register/", timeout=(15, 30))
+        page.raise_for_status()
+    except requests.RequestException:
+        page = None
+    if page is not None:
+        for href in HREF.findall(page.text):
+            url = html.unescape(href)
+            if "all-registered-services.xlsx" not in url.lower():
+                continue
+            if url.startswith("/"):
+                url = "https://www.rqia.org.uk" + url
+            return RemoteFile(key=key, url=url)
     return ckan_latest(
         session,
         "https://admin.opendatani.gov.uk",
