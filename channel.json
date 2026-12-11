@@ -1,0 +1,14 @@
+{
+  "build_id": "20261211T121117Z-7f9c641d9f82-r48779479225-a1",
+  "channel": "reference-v2",
+  "contract_sha256": "23dfe6ae7135dc6a787fe26e9d00845cc4649623cd5cd0ed6020d8b698e0d676",
+  "immutable_release_tag": "reference-v2-20261211T121117Z-7f9c641d9f82-r48779479225-a1",
+  "manifest_asset": "manifest.json",
+  "manifest_sha256": "70ff22bc42f4cef88b6161aebc6f570c723a4ab4198658e8306f9a6f93100074",
+  "previous_build_id": null,
+  "previous_pointer_sha": null,
+  "promoted_at": "2026-12-11T12:29:01.585182+00:00",
+  "promotion_kind": "forward",
+  "promotion_sequence": 1,
+  "schema_version": "2.0.0"
+}
