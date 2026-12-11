@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from theme import apply_theme
+from app.theme import apply_theme
 
 ICON = Path(__file__).resolve().parent / "assets" / "favicon.svg"
 
@@ -25,15 +25,16 @@ def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-if _version_tuple(st.__version__) < (1, 48):
+if _version_tuple(st.__version__) < (1, 65):
     st.error(
         f"Streamlit {st.__version__} is too old for this app. "
-        "It needs 1.48 or newer, from this project's virtual environment. "
+        "It needs 1.65 or newer, from this project's virtual environment. "
         "The README run command is the one that works."
     )
     st.stop()
 
 apply_theme()
+st.session_state["navigation_ready"] = True
 
 st.navigation(
     [

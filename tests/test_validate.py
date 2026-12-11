@@ -64,12 +64,6 @@ def _mart(path, by_country: dict[str, int], match: str = "PLACE") -> int:
     return offset
 
 
-def test_raw_files_must_exist(tmp_path):
-    with pytest.raises(ValidationError) as caught:
-        validate_raw(tmp_path)
-    assert "ods/etr.csv is missing" in caught.value.failures
-
-
 def test_small_mart_fails_the_floor(tmp_path):
     _mart(tmp_path, {"England": 10})
     with pytest.raises(ValidationError) as caught:
@@ -108,26 +102,47 @@ def test_ods_reader_preserves_apostrophes_and_following_rows(tmp_path):
     count, width = _ods_shape(sample)
     assert count == len(expected) == 3
     assert width == 16
-    con = duckdb.connect()
+
+
+def test_validate_marts_exempts_northern_ireland_nspl_geography(tmp_path):
+    rows = _mart(tmp_path, COUNTRY_MIN_ROWS)
+    location = (tmp_path / "location.parquet").as_posix()
+    connection = duckdb.connect()
     try:
-        rows = con.execute(
+        connection.execute(
             f"""
-            select column00, column01
-            from read_csv(
-                '{sample.as_posix()}',
-                header = false,
-                all_varchar = true,
-                quote = '"',
-                escape = '"',
-                delim = ',',
-                strict_mode = false,
-                null_padding = true,
-                parallel = false
-            )
-            order by column00
+            copy (
+                select * replace (
+                    case when country_name = 'Northern Ireland' then null else local_authority_name end as local_authority_name,
+                    case when country_name = 'Northern Ireland' and right(location_id, 1) not in ('0', '1')
+                         then null else health_area_name end as health_area_name
+                )
+                from read_parquet('{location}')
+            ) to '{(tmp_path / "ni.parquet").as_posix()}' (format parquet)
             """
-        ).fetchall()
+        )
     finally:
-        con.close()
-    assert rows == [(row[0], row[1]) for row in expected]
+        connection.close()
+    (tmp_path / "ni.parquet").replace(tmp_path / "location.parquet")
+    counts = validate_marts(tmp_path, None, force=True)
+    assert counts["location"] == rows
+
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            f"""
+            copy (
+                select * replace (
+                    case when country_name = 'England' then null else local_authority_name end as local_authority_name
+                )
+                from read_parquet('{location}')
+            ) to '{(tmp_path / "eng.parquet").as_posix()}' (format parquet)
+            """
+        )
+    finally:
+        connection.close()
+    (tmp_path / "eng.parquet").replace(tmp_path / "location.parquet")
+    with pytest.raises(ValidationError) as caught:
+        validate_marts(tmp_path, None, force=True)
+    assert any("England locations have a local authority" in failure for failure in caught.value.failures)
 

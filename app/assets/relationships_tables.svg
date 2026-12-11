@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 432" role="img" aria-labelledby="tables-title tables-desc" style="width:100%;max-width:820px;height:auto;display:block;margin:0.75rem auto">
+  <title id="tables-title">Key tables explained with relationships</title>
+  <desc id="tables-desc">Plain-English diagram of the key tables used by the app. Each source_edition file supplies register claims in group_member_detail indirectly via source_observation. Many rows in group_member_detail roll up into one location_group_export row. Each group_member_detail row optionally links to zero or one organisation row (creating a many-to-many link between locations and organisations). The member_filter and search_entity tables index searchable names, postcodes, areas and organisations for location_group_export.</desc>
+  <defs>
+    <marker id="tbl-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1.5 L8.5,5 L0,8.5 z" fill="#b9a17b"/>
+    </marker>
+    <marker id="tbl-arrow-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1.5 L8.5,5 L0,8.5 z" fill="#d4a24c"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="820" height="432" rx="14" fill="#1d1a16" stroke="#3b362e" stroke-width="1"/>
+
+  <!-- Top flow: source_edition -> group_member_detail -> location_group_export -->
+
+  <!-- Card 1: source_edition -->
+  <g>
+    <rect x="24" y="24" width="210" height="156" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M24 34 Q24 24 34 24 H224 Q234 24 234 34 V56 H24 Z" fill="#302a23"/>
+    <text x="38" y="45" fill="#ece6da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">source_edition</text>
+    <line x1="24" y1="56" x2="234" y2="56" stroke="#5e4f38" stroke-width="1"/>
+    <text x="38" y="77" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600">1 row = 1 source file</text>
+    <text x="38" y="98" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">Each published file fetched</text>
+    <text x="38" y="114" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">for this build (publisher,</text>
+    <text x="38" y="130" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">edition date, format and</text>
+    <text x="38" y="146" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">checksum).</text>
+  </g>
+
+  <!-- Card 2: group_member_detail -->
+  <g>
+    <rect x="304" y="24" width="212" height="156" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M304 34 Q304 24 314 24 H506 Q516 24 516 34 V56 H304 Z" fill="#302a23"/>
+    <text x="318" y="45" fill="#ece6da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">group_member_detail</text>
+    <line x1="304" y1="56" x2="516" y2="56" stroke="#5e4f38" stroke-width="1"/>
+    <text x="318" y="77" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600">1 row = 1 register claim</text>
+    <text x="318" y="98" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">Every individual name, code,</text>
+    <text x="318" y="114" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">address, service or org link</text>
+    <text x="318" y="130" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">supplied by a register.</text>
+    <text x="318" y="152" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11">Powers Linked organisations.</text>
+  </g>
+
+  <!-- Card 3: location_group_export (highlighted) -->
+  <g>
+    <rect x="586" y="24" width="210" height="156" rx="10" fill="#2e261b" stroke="#d4a24c" stroke-width="1.8"/>
+    <path d="M586 34 Q586 24 596 24 H786 Q796 24 796 34 V56 H586 Z" fill="#3b2f1e"/>
+    <text x="600" y="45" fill="#ece6da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">location_group_export</text>
+    <line x1="586" y1="56" x2="796" y2="56" stroke="#6b5635" stroke-width="1"/>
+    <text x="600" y="77" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600">1 row = 1 grouped location</text>
+    <text x="600" y="98" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">What you see in the Search</text>
+    <text x="600" y="114" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">table and download as</text>
+    <text x="600" y="130" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">groups.csv. Combines matching</text>
+    <text x="600" y="146" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">register claims for a place.</text>
+  </g>
+
+  <!-- Connector 1: source_edition -> (indirect via observation) group_member_detail -->
+  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-dasharray="4 3" stroke-linecap="round" marker-end="url(#tbl-arrow)">
+    <line x1="234" y1="102" x2="298" y2="102"/>
+  </g>
+  <rect x="239" y="74" width="60" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
+  <text x="269" y="88" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="9.5" font-weight="600" text-anchor="middle">via obs.</text>
+  <text x="269" y="120" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">provenance</text>
+
+  <!-- Connector 2: group_member_detail (many) -> (1) location_group_export -->
+  <g fill="none" stroke="#d4a24c" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow-gold)">
+    <line x1="516" y1="102" x2="580" y2="102"/>
+  </g>
+  <rect x="524" y="74" width="54" height="20" rx="10" fill="#33291c" stroke="#d4a24c" stroke-width="1"/>
+  <text x="551" y="88" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">N : 1</text>
+  <text x="551" y="120" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">grouped into</text>
+
+  <!-- Bottom row: organisation (under group_member_detail) and member_filter / search_entity (under location_group_export) -->
+
+  <!-- Card 4: organisation -->
+  <g>
+    <rect x="190" y="246" width="276" height="134" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M190 256 Q190 246 200 246 H456 Q466 246 466 256 V278 H190 Z" fill="#302a23"/>
+    <text x="204" y="267" fill="#ece6da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">organisation</text>
+    <line x1="190" y1="278" x2="466" y2="278" stroke="#5e4f38" stroke-width="1"/>
+    <text x="204" y="299" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600">1 row = 1 resolved organisation</text>
+    <text x="204" y="319" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">NHS trusts, health boards, care providers</text>
+    <text x="204" y="335" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">and commissioners. Claims link locations</text>
+    <text x="204" y="351" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">and organisations many-to-many by role.</text>
+  </g>
+
+  <!-- Card 5: member_filter & search_entity -->
+  <g>
+    <rect x="502" y="246" width="294" height="134" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M502 256 Q502 246 512 246 H786 Q796 246 796 256 V278 H502 Z" fill="#302a23"/>
+    <text x="516" y="267" fill="#ece6da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">member_filter &amp; search_entity</text>
+    <line x1="502" y1="278" x2="796" y2="278" stroke="#5e4f38" stroke-width="1"/>
+    <text x="516" y="299" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11.5" font-weight="600">1 row = 1 searchable term or place</text>
+    <text x="516" y="319" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">Indexes names, postcodes, councils, health</text>
+    <text x="516" y="335" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">areas and organisations per register record,</text>
+    <text x="516" y="351" fill="#d8cfc0" font-family="Inter, system-ui, sans-serif" font-size="11.5">powering search and the narrowing dropdown.</text>
+  </g>
+
+  <!-- Connector 3: group_member_detail (many) -> (0..1) organisation -->
+  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow)">
+    <line x1="364" y1="180" x2="364" y2="240"/>
+  </g>
+  <rect x="274" y="200" width="80" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
+  <text x="314" y="214" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10.5" font-weight="600" text-anchor="middle">N : 0..1</text>
+  <text x="376" y="214" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10.5">links with role</text>
+
+  <!-- Connector 4: location_group_export <-> member_filter & search_entity -->
+  <g fill="none" stroke="#b9a17b" stroke-width="1.8" stroke-linecap="round" marker-end="url(#tbl-arrow)">
+    <line x1="691" y1="180" x2="691" y2="240"/>
+  </g>
+  <rect x="612" y="200" width="72" height="20" rx="10" fill="#25221e" stroke="#5e4f38" stroke-width="1"/>
+  <text x="648" y="214" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="10" font-weight="600" text-anchor="middle">indexed by</text>
+  <text x="703" y="214" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="10.5">search terms</text>
+
+  <!-- Bottom note -->
+  <rect x="24" y="394" width="772" height="26" rx="6" fill="#25221e"/>
+  <text x="410" y="411" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11" text-anchor="middle">Key tables used by the app (out of 24 Parquet tables in the full GitHub release). Switch to "Detailed ERD" for keys.</text>
+</svg>

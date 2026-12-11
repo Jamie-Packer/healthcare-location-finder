@@ -13,3 +13,4 @@ select
 from {{ read_postcodes() }}
 where postcode_compact is not null
   and postcode_compact <> ''
+  and not starts_with(upper(replace(postcode_compact, ' ', '')), 'BT')

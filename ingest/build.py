@@ -61,10 +61,9 @@ def database_path(fixtures: bool = False) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build location models")
-    parser.add_argument("--fixtures", action="store_true", help="Build the tiny fixture project")
-    args = parser.parse_args()
-    dbt_build(fixtures=args.fixtures)
+    """Build the supported catalogue. dbt_build remains the v1 comparison entry."""
+    from ingest.v2.publisher import main as prepare
+    prepare()
 
 
 if __name__ == "__main__":

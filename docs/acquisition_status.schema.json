@@ -1,0 +1,288 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "projection_version": {
+      "const": "ord-public-fields-2"
+    },
+    "age_days": {
+      "const": 28
+    },
+    "universe_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "totals": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "success_nonempty",
+          "success_empty",
+          "failed",
+          "not_attempted"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "product_id": {
+            "const": "ord/organisation"
+          },
+          "record_namespace": {
+            "const": "ods"
+          },
+          "canonical_identifier": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{2,12}$"
+          },
+          "lookup_outcome": {
+            "enum": [
+              "success_nonempty",
+              "success_empty",
+              "failed",
+              "not_attempted"
+            ]
+          },
+          "response_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_edition_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "last_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_success_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cache_used": {
+            "type": "boolean"
+          },
+          "cache_age_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "freshness_state": {
+            "enum": [
+              "fresh",
+              "cached_usable",
+              "stale",
+              "unknown"
+            ]
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          }
+        },
+        "required": [
+          "product_id",
+          "record_namespace",
+          "canonical_identifier",
+          "lookup_outcome",
+          "response_sha256",
+          "source_edition_id",
+          "last_attempt_at",
+          "last_success_at",
+          "cache_used",
+          "cache_age_days",
+          "freshness_state",
+          "failure_reason"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "lookup_outcome": {
+                  "enum": [
+                    "success_empty",
+                    "success_nonempty"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "last_attempt_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "last_success_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "response_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "failure_reason": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "success_nonempty"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "source_edition_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "success_empty"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "source_edition_id": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "failed"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "last_attempt_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "failure_reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "lookup_outcome": {
+                  "const": "not_attempted"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "last_attempt_at": {
+                  "type": "null"
+                },
+                "last_success_at": {
+                  "type": "null"
+                },
+                "failure_reason": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "last_success_at": {
+                  "type": "null"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "cache_age_days": {
+                  "type": "null"
+                },
+                "freshness_state": {
+                  "const": "unknown"
+                },
+                "response_sha256": {
+                  "type": "null"
+                },
+                "source_edition_id": {
+                  "type": "null"
+                },
+                "cache_used": {
+                  "const": false
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "cache_age_days": {
+                  "type": "integer"
+                },
+                "response_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "projection_version",
+    "age_days",
+    "universe_sha256",
+    "totals",
+    "requests"
+  ],
+  "additionalProperties": false
+}

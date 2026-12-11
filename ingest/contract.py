@@ -450,9 +450,13 @@ def attribution_markdown(year: int) -> str:
             "Welsh care services from Care Inspectorate Wales, Scottish hospitals, GP practices and health board "
             "geography from Public Health Scotland, Scottish care services from the Care Inspectorate, "
             "Northern Ireland regulated services from RQIA, the Northern Ireland hospital list maintained with "
-            "this reference, and postcode geography from the Office for National Statistics, used under the "
+            "this reference, and Great Britain postcode geography from the Office for National Statistics, used under the "
             "Open Government Licence "
             "(https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).",
+            "",
+            "Northern Ireland NSPL postcode rows and their derived geography are excluded from public "
+            "releases and recovery caches. ONS publishes separate postcode licensing terms: "
+            "https://www.ons.gov.uk/methodology/geography/licences.",
             "",
             f"Contains OS data © Crown copyright and database right {year}.",
             f"Contains Royal Mail data © Royal Mail copyright and database right {year}.",
@@ -463,6 +467,8 @@ def attribution_markdown(year: int) -> str:
 
 
 def coverage_markdown(manifest: dict) -> str:
+    from ingest.geography import POSTCODE_COVERAGE
+
     status = manifest.get("build_status") or "unknown"
     lines = [
         "# Coverage",
@@ -496,9 +502,11 @@ def coverage_markdown(manifest: dict) -> str:
         "- Scotland: Public Health Scotland hospitals and GP practices, and adult services registered with the Care Inspectorate.",
         "- Northern Ireland: GP practices, adult services registered with RQIA, and a checked list of HSC hospitals.",
         "",
-        "Each site is placed with the Office for National Statistics postcode lookup. "
+        "Great Britain sites use the Office for National Statistics postcode lookup where available. "
         "The health area is an integrated care board in England, a health board in Wales and Scotland, "
-        "and an HSC trust area in Northern Ireland. Region and county are filled for England.",
+        "and an independently supplied HSC area in Northern Ireland. Region and county are filled for England.",
+        "",
+        POSTCODE_COVERAGE,
         "",
         "Places you can select: country, region, county, local authority, integrated care board, health board, "
         "HSC trust area, postcode, provider and site. NHS trusts, health boards and HSC trusts remain in "

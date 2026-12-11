@@ -1,0 +1,147 @@
+{
+  "type": "object",
+  "required": [
+    "schema_version",
+    "comparison_kind",
+    "identity_change_details",
+    "v1_migration"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "comparison_kind": {
+      "enum": [
+        "adjacent_v2",
+        "first_v2",
+        "incompatible_baseline"
+      ]
+    },
+    "previous_build_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "unavailable_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "identity_change_details": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "reasons"
+        ],
+        "properties": {
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "v1_migration": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "compared",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "compared"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "build_id",
+              "contract_sha256",
+              "bundle_sha256",
+              "cache_sha256",
+              "locations",
+              "direct_links"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      ]
+    },
+    "semantic_inputs": {
+      "type": "object"
+    },
+    "semantic_input_profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "changed_claims": {
+      "type": "object"
+    },
+    "native_instance_conflicts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "native_instance_conflict_details": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "comparison_kind": {
+            "const": "adjacent_v2"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "previous_build_id"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "previous_build_id"
+          ]
+        }
+      }
+    }
+  ]
+}

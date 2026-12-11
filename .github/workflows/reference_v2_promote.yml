@@ -1,0 +1,151 @@
+name: Promote healthcare reference v2
+
+on:
+  workflow_call:
+    outputs:
+      failure_detail:
+        value: ${{ jobs.promote.outputs.failure_detail }}
+      degraded:
+        value: ${{ jobs.promote.outputs.degraded }}
+      reasons:
+        value: ${{ jobs.promote.outputs.reasons }}
+    inputs:
+      kind:
+        required: true
+        type: string
+      artifact:
+        required: false
+        type: string
+        default: ""
+      manifest_sha:
+        required: true
+        type: string
+      expected_sha:
+        required: false
+        type: string
+        default: ""
+      run_id:
+        type: string
+      tag:
+        type: string
+      reason:
+        type: string
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: Promote a reviewed artifact or roll back to a published build
+        type: choice
+        options: [forward, rollback]
+        required: true
+      run_id:
+        description: Successful prepare workflow run for a forward promotion
+        type: string
+      artifact:
+        description: Exact artifact name for a forward promotion
+        type: string
+      tag:
+        description: Exact immutable normal release tag for rollback
+        type: string
+      manifest_sha:
+        description: Reviewed manifest SHA-256
+        type: string
+        required: true
+      expected_sha:
+        description: Current channel file Git SHA. Leave blank for the first promotion.
+        type: string
+      reason:
+        description: Public rollback reason
+        type: string
+
+permissions: {}
+
+jobs:
+  promote:
+    outputs:
+      failure_detail: ${{ steps.publish.outputs.failure_detail }}
+      degraded: ${{ steps.publish.outputs.degraded }}
+      reasons: ${{ steps.publish.outputs.reasons }}
+    concurrency:
+      group: reference-v2-channel-promotion
+      cancel-in-progress: false
+    if: >-
+      (inputs.kind == 'preview' || inputs.kind == 'candidate') ||
+      (vars.REFERENCE_V2_PROMOTION_ENABLED == 'true' &&
+       github.ref_name == (vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-build.txt
+      - name: Check the selected preparation run
+        id: reviewed
+        if: inputs.kind == 'forward' && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT: ${{ inputs.artifact }}
+          PUBLISHER_BRANCH: ${{ vars.REFERENCE_V2_PUBLISHER_BRANCH || github.event.repository.default_branch }}
+        run: python -m ingest.v2.reviewed_run
+      - name: Download the exact prepared artifact
+        if: inputs.kind != 'rollback'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: data/build/reviewed
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.run_id || github.run_id }}
+      - name: Verify immutable assets and update the channel
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ inputs.kind }}
+          ROLLBACK_TAG: ${{ inputs.tag }}
+          ROLLBACK_REASON: ${{ inputs.reason }}
+          EXPECTED_POINTER_SHA: ${{ inputs.expected_sha }}
+          REVIEWED_MANIFEST_SHA: ${{ inputs.manifest_sha }}
+          EXPECTED_BUILD_RUN: ${{ inputs.run_id || github.run_id }}
+          EXPECTED_BUILD_COMMIT: ${{ steps.reviewed.outputs.commit || github.sha }}
+        run: |
+          if [ "$KIND" = "rollback" ]; then
+            python -m ingest.v2.promote --kind "$KIND" --tag "$ROLLBACK_TAG"
+          else
+            python -m ingest.v2.promote --kind "$KIND" --root data/build/reviewed
+          fi
+
+  report:
+    needs: promote
+    if: always() && github.event_name == 'workflow_dispatch' && github.workflow == 'Promote healthcare reference v2' && needs.promote.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          RESULT: ${{ needs.promote.result }}
+          DEGRADED: ${{ needs.promote.outputs.degraded }}
+          REASONS: ${{ needs.promote.outputs.reasons }}
+          FAILURE_DETAIL: ${{ needs.promote.outputs.failure_detail }}
+        with:
+          script: |
+            const title = 'Reference v2 refresh needs attention';
+            const { data: issues } = await github.rest.issues.listForRepo({...context.repo, state: 'open', per_page: 100});
+            const existing = issues.find(issue => issue.title === title && !issue.pull_request);
+            if (process.env.RESULT !== 'success' || process.env.DEGRADED === 'true') {
+              const body = `Promotion needs attention. ${process.env.FAILURE_DETAIL || ''}\n${process.env.REASONS || ''}\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              if (existing) await github.rest.issues.createComment({...context.repo, issue_number: existing.number, body});
+              else await github.rest.issues.create({...context.repo, title, body});
+              if (process.env.DEGRADED === 'true') core.setFailed('Promoted with degraded coverage');
+            } else if (existing) {
+              await github.rest.issues.update({...context.repo, issue_number: existing.number, state: 'closed'});
+            }

@@ -1,0 +1,8 @@
+reference_v2:
+  target: audit
+  outputs:
+    audit:
+      type: duckdb
+      path: "{{ env_var('REFERENCE_V2_DUCKDB') }}"
+      schema: reference_audit
+      threads: 4

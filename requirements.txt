@@ -1,6 +1,7 @@
-duckdb>=1.1
-streamlit>=1.48,<2
+duckdb==2.0.1
+streamlit>=1.65,<2
 pyarrow>=17
 pandas>=2.2
 requests>=2.32
 openpyxl>=3.1
+jsonschema[format]>=4.23

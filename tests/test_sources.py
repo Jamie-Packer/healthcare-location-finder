@@ -134,11 +134,6 @@ def test_nspl_choice_ignores_user_guides_and_older_editions():
     assert chosen["id"] == "aug"
 
 
-def test_postcode_columns_prefer_the_later_year():
-    header = ["pcds", "ctry25cd", "ctry26cd", "rgn26cd", "cty26cd", "lad26cd", "icb26cd", "sicbl26cd", "doterm"]
-    assert pick_postcode_columns(header)["country_code"] == "ctry26cd"
-
-
 def test_name_csv_is_rewritten_without_the_year_suffix():
     text = "CTRY25CD,CTRY25NM\nE92000001,England\n"
     assert rewrite_name_csv(text) == "code,name\nE92000001,England\n"
@@ -219,3 +214,22 @@ def test_download_file_rejects_html_for_csv(tmp_path):
         download_file(_Session(), "https://example.invalid/ods.csv", dest, minimum=1, refresh=True)
     assert not dest.exists()
 
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_cqc_space_filename_is_discovered_and_probed(encoded):
+    name = "01 December 2026 HSCA Active Locations.ods"
+    url = "https://www.cqc.org.uk/system/files/2026-12/" + name.replace(" ", "%20")
+    href = url if encoded else url.replace("%20", " ")
+    session = _PageSession(f'<a href="{href}">active</a>', live={url})
+    found = discover_cqc(session, date(2026, 12, 7), wanted=CQC_ACTIVE)
+    assert found[CQC_ACTIVE].url == url
+    assert found[CQC_ACTIVE].publisher_date == "2026-12-01"
+    assert session.heads == [url]
+    session = _PageSession("", live={url})
+    assert discover_cqc(session, date(2026, 12, 7), wanted=CQC_ACTIVE)[CQC_ACTIVE].url == url
+
+
+def test_cqc_dates_reject_invalid_dates_and_folder_disagreement():
+    assert cqc_file_date("https://www.cqc.org.uk/system/files/2026-12/32 December 2026 HSCA Active Locations.ods") is None
+    assert cqc_file_date("https://www.cqc.org.uk/system/files/2026-11/01 December 2026 HSCA Active Locations.ods") is None

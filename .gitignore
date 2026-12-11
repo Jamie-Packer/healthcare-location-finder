@@ -18,6 +18,7 @@ target/
 dbt_packages/
 logs/
 dbt/.user.yml
+dbt/reference/.user.yml
 
 # Streamlit
 .streamlit/secrets.toml

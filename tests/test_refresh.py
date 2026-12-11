@@ -98,25 +98,46 @@ def test_resolve_previous_falls_back_to_latest_immutable_release(tmp_path, monke
     assert manifest["build_id"] == "20261116T123638Z-c15bffe"
 
 
-def test_refresh_workflow_sets_gh_repo_for_gh_steps():
+def test_workflows_share_one_serial_v2_writer():
     from pathlib import Path
 
     import yaml
 
-    workflow = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "refresh.yml").read_text(
-            encoding="utf-8"
-        )
-    )
-    workflow_env = workflow.get("env") or {}
-    gh_steps = []
-    for job in (workflow.get("jobs") or {}).values():
-        job_env = {**workflow_env, **(job.get("env") or {})}
-        for step in job.get("steps") or []:
-            run = step.get("run") or ""
-            if "gh " in run:
-                step_env = {**job_env, **(step.get("env") or {})}
-                gh_steps.append(step.get("name"))
-                assert step_env.get("GH_REPO") == "${{ github.repository }}"
-    assert gh_steps
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    refresh = yaml.safe_load((root/"refresh.yml").read_text(encoding="utf-8"))
+    promotion = yaml.safe_load((root/"reference_v2_promote.yml").read_text(encoding="utf-8"))
+    cache = yaml.safe_load((root/"ods_bridge_cache.yml").read_text(encoding="utf-8"))
+    assert refresh["jobs"]["promote"]["uses"] == "./.github/workflows/reference_v2_promote.yml"
+    assert promotion["jobs"]["promote"]["concurrency"] == {"group":"reference-v2-channel-promotion","cancel-in-progress":False}
+    assert refresh["jobs"]["build"]["permissions"] == {"contents":"read","actions":"read"}
+    assert cache["jobs"]["collect"]["permissions"] == {"contents":"read","actions":"read"}
+    for name in ("refresh.yml","reference_v2_promote.yml","ods_bridge_cache.yml"):
+        assert "data-latest" not in (root/name).read_text()
+
+
+def test_one_scheduled_publisher_with_legacy_fallback():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    refresh = yaml.load((root / "refresh.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    call = refresh["jobs"]["legacy"]
+    v2 = refresh["jobs"]["build"]
+    legacy = yaml.load((root / Path(call["uses"]).name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert refresh["on"]["schedule"]
+    assert set(legacy["on"]) == {"workflow_call", "workflow_dispatch"}
+    recovery = legacy["on"]["workflow_dispatch"]["inputs"]
+    assert set(recovery) == {"force", "reset_history"}
+    assert all(value["type"] == "boolean" and value["default"] == "false" for value in recovery.values())
+    assert call["if"].startswith("github.event_name == 'schedule' &&")
+    assert "REFERENCE_V2_PROMOTION_ENABLED != 'true'" in call["if"]
+    assert "github.ref_name != " in call["if"]
+    assert "REFERENCE_V2_PROMOTION_ENABLED == 'true'" in v2["if"]
+    assert "github.ref_name == " in v2["if"]
+    for job in legacy["jobs"].values():
+        assert all(call["permissions"][key] == "write" for key in job["permissions"])
+    step = next(step for step in legacy["jobs"]["build"]["steps"] if "legacy_main()" in step.get("run", ""))
+    assert "inputs.force" in step["env"]["FORCE_REFRESH"]
+    assert "inputs.reset_history" in step["env"]["RESET_HISTORY"]
 

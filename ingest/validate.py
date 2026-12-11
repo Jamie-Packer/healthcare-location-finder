@@ -13,6 +13,8 @@ LOCATION_MIN_ROWS = 50_000
 LOCATION_BAND = 0.10
 LAD_MIN_SHARE = 0.90
 HEALTH_MIN_SHARE = 0.90
+# Public releases exclude Northern Ireland NSPL postcode lookups under separate reuse terms.
+NSPL_EXCLUDED_COUNTRIES = {"Northern Ireland"}
 COUNTRY_MIN_ROWS = {
     "England": 76_700,
     "Wales": 2_640,
@@ -236,6 +238,8 @@ def validate_marts(
         count, with_lad, with_health = present.get(country, (0, 0, 0))
         if count < minimum:
             failures.append(f"{country} has {count} rows, needs {minimum}")
+            continue
+        if country in NSPL_EXCLUDED_COUNTRIES:
             continue
         if with_lad / count < LAD_MIN_SHARE:
             failures.append(f"only {with_lad} of {count} {country} locations have a local authority")

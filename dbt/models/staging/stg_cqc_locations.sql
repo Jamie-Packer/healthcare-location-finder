@@ -21,10 +21,7 @@ select
     nullif(trim(primary_category), '') as primary_category,
     nullif(trim(region_name), '') as region_name,
     nullif(trim(local_authority_name), '') as local_authority_name,
-    coalesce(
-        try_strptime(nullif(trim(valid_from), ''), '%Y-%m-%d'),
-        try_strptime(nullif(trim(valid_from), ''), '%d/%m/%Y')
-    )::date as valid_from,
+    {{ cqc_date('valid_from') }} as valid_from,
     nullif(upper(trim(dormant)), '') as dormant
 from source
 where nullif(trim(cqc_location_id), '') is not null

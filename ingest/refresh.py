@@ -28,6 +28,7 @@ from ingest.contract import SCHEMA_VERSION, contract_sha256
 from ingest.convert import OUTPUT_FIELDS
 from ingest.download import RAW, discover_spec, http_session, land_spec, prepare_cqc_file, prepare_nspl
 from ingest.history import export_history, restore_history
+from ingest.geography import ONS_LICENCE, write_public_postcodes
 from ingest.registry import OGL, SPECS, SourceSpec, cache_members
 from ingest.sources import CQC_ACTIVE, CQC_DEACTIVATED, NSPL_KEY, RemoteFile, identity_unchanged
 from ingest.validate import (
@@ -305,6 +306,13 @@ def _restore_spec(bundle: Path, spec: SourceSpec) -> bool:
     return True
 
 
+V1_CACHE_COLUMNS = {
+    "cqc/locations.csv": "cqc_location_id name ods_code postcode town address_1 address_2 brand_name provider_id provider_name care_home sector primary_category region_name local_authority_name valid_from dormant".split(),
+    "cqc/deactivated_locations.csv": "cqc_location_id name ods_code postcode valid_from valid_to".split(),
+    "ciw/services.csv": "service_urn name known_as service_type service_subtype address_1 address_2 address_3 town postcode local_authority provider_urn provider_name provider_type company_number charity_number provider_registered_on".split(),
+}
+
+
 def _write_cache(dest: Path, included_keys: set[str] | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     allowed: set[str] | None = None
@@ -321,7 +329,27 @@ def _write_cache(dest: Path, included_keys: set[str] | None = None) -> None:
                 continue
             path = RAW / relative
             if path.exists() and path.stat().st_size > 0:
-                archive.write(path, relative.replace("\\", "/"))
+                name = relative.replace("\\", "/")
+                if name == "ons/postcodes.parquet":
+                    from tempfile import TemporaryDirectory
+
+                    with TemporaryDirectory(prefix="postcode-cache-", dir=dest.parent) as temporary:
+                        public = Path(temporary) / "postcodes.parquet"
+                        write_public_postcodes(path, public)
+                        archive.write(public, name)
+                elif fields := V1_CACHE_COLUMNS.get(name):
+                    # Shared converters retain additional v2 evidence. The v1
+                    # recovery cache keeps its original public column boundary.
+                    from io import TextIOWrapper
+
+                    with path.open(encoding="utf-8-sig", newline="") as source, \
+                            archive.open(name, "w") as member, TextIOWrapper(member, encoding="utf-8", newline="") as output:
+                        reader = csv.DictReader(source)
+                        writer = csv.DictWriter(output, fieldnames=[f for f in fields if f in reader.fieldnames], extrasaction="ignore")
+                        writer.writeheader()
+                        writer.writerows(reader)
+                else:
+                    archive.write(path, name)
     print(f"wrote {dest.name}", flush=True)
 
 
@@ -379,7 +407,7 @@ def _source_record(item: Landed) -> dict:
         "key": item.spec.key,
         "nation": item.spec.nation,
         "publisher": item.spec.publisher,
-        "licence": OGL,
+        "licence": ONS_LICENCE if item.spec.kind == "nspl" else OGL,
         "url": remote.url if remote else None,
         "publisher_date": remote.publisher_date if remote else None,
         "edition": remote.edition if remote else None,
@@ -632,7 +660,7 @@ def run(force: bool, reset_history: bool = False) -> None:
     )
 
 
-def main() -> None:
+def legacy_main() -> None:
     parser = argparse.ArgumentParser(description="Refresh and validate location data")
     parser.add_argument(
         "--force",
@@ -658,6 +686,11 @@ def main() -> None:
     except Exception as exc:
         _finish("fail", "refresh failed", {"ok": False, "failures": [str(exc)]})
         raise SystemExit(1) from exc
+
+
+def main() -> None:
+    from ingest.v2.refresh import main as prepare
+    prepare()
 
 
 if __name__ == "__main__":

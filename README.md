@@ -1,95 +1,63 @@
 # Healthcare location reference
 
-Look up UK healthcare locations and download a table of the sites you select.
+A public UK healthcare location reference dataset and Streamlit lookup app. Search current healthcare locations across England, Wales, Scotland and Northern Ireland, inspect their linked organisations and underlying register records, and export locations with matching keywords for downstream fuzzy matching.
 
-Search for a country, region, county, local authority, integrated care board, health board, HSC trust area, provider or single site. The app lists the current sites under that place, and you can narrow them by service type and country. The download has one row per site with the columns you choose. By default that is the name, parent, town, postcode, country, local authority, health area and service type.
+Version **0.5.0** uses reference schema **2.0.0**.
 
-## Coverage
+## What the app provides
 
-Current records for:
+- **Search and filter:** Filter by UK nation and service type (hospital, GP practice, care home, home care, other), or search by location name, area, postcode, organisation or register code. Combined filters require evidence from the same contributing register record and compatible address route.
+- **Inspect linked organisations:** Select any row in the results table (previewing up to 100 matches with customisable columns) to see the organisations linked to that location by role, with full register details and original relationship dates available on demand.
+- **Export results:** Download every matching location across the full filtered result set as CSV (`groups.csv`), with an optional Excel workbook (`locations.xlsx`, up to 200,000 rows) and a filter summary (`selection.json`). The full 24-table Parquet release and member-level evidence (`group_member_detail.parquet`) are published on GitHub Releases.
+- **Full guide and older records:** Built-in tabbed guide covering usage, data model diagrams, public sources, current build health, and an opt-in lookup for closed or inactive register records with their native date types.
 
-- **England:** NHS Organisation Data Service trusts and sites, and every location registered with the Care Quality Commission, including care homes.
-- **Wales:** NHS health boards and their sites, GP practices, and adult services registered with Care Inspectorate Wales.
-- **Scotland:** Public Health Scotland hospitals and GP practices, and adult services registered with the Care Inspectorate.
-- **Northern Ireland:** GP practices, adult services registered with RQIA, and a checked list of HSC hospitals.
+## UK coverage
 
-Every site gets its local authority and health area from the Office for National Statistics postcode lookup. The health area is an integrated care board in England, a health board in Wales and Scotland, and an HSC trust area in Northern Ireland. Region and county are filled for England only.
+| Nation / scope | Public sources |
+| --- | --- |
+| **England** | NHS England ODS organisation and site reports, plus Care Quality Commission (CQC) active and deactivated locations |
+| **Wales** | NHS England ODS health-board and GP practice reports, plus Care Inspectorate Wales (CIW) regulated adult services |
+| **Scotland** | Public Health Scotland (PHS) hospitals, GP practices and council/health board lookups, plus selected Care Inspectorate adult services |
+| **Northern Ireland** | NHS England ODS organisation and GP practice reports, RQIA regulated services, and a maintained HSC hospital list |
+| **Great Britain geography** | Office for National Statistics (ONS) National Statistics Postcode Lookup (NSPL) and area name lookups |
 
-Not covered yet: independent hospitals and clinics registered with Healthcare Inspectorate Wales or Healthcare Improvement Scotland, the Northern Ireland community estate, and Welsh branch surgeries. The Northern Ireland hospital list is not a live feed. The build checks it against the postcode lookup and the trust list.
+**Coverage notes:**
 
-## Stack
-
-Python, DuckDB, dbt and Streamlit.
+- Independent Welsh and Scottish hospital registers, Welsh GP branch surgeries, and the Northern Ireland community estate are outside the current acquisition profile. The maintained Northern Ireland hospital list covers its reviewed entries.
+- Until a Welsh site has usable relationship evidence, its operator is recorded as unknown.
+- Northern Ireland records retain their source addresses, towns, postcodes and postcode search. Public downloads and recovery caches exclude NI NSPL postcode lookup rows and derived geography under ONS reuse terms; country and independently published register areas remain available. See [public geography coverage](docs/reference_bundle.md#public-geography-coverage).
 
 ## Run locally
 
+Requires Python 3.12+ and Streamlit 1.65+ (installed via `requirements.txt` or `requirements-build.txt`). PowerShell example using the bundled fixture dataset:
+
 ```powershell
 python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\pip install -r requirements-build.txt
-.venv\Scripts\python -m ingest.download
-.venv\Scripts\python -m ingest.build
-.venv\Scripts\python -m streamlit run app/streamlit_app.py
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe -m ingest.build --fixtures --out data/build/example-v2
+.\.venv\Scripts\python.exe -m ingest.bundle verify data/build/example-v2
+$env:LOCATIONS_MART_DIR = (Resolve-Path data/build/example-v2).Path
+.\.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py
 ```
 
-`requirements.txt` is the app. `requirements-build.txt` adds the download and dbt tools. Start the app with the project's own Python, because a global `streamlit` older than 1.48 will not run it.
+Set `LOCATIONS_MART_DIR` to any locally verified build directory to run against that release. When `LOCATIONS_MART_DIR` is unset, the app reads the public v2 release channel and its hash-verified assets (falling back to the last verified compatible cached build with a warning if refresh fails).
 
-Other commands:
+## Build and verification commands
 
-- `python -m ingest.refresh` downloads the current source files, checks them, builds the marts and writes `data/mart/manifest.json` and `data/mart/location-reference-bundle.zip`.
-- `python -m ingest.bundle verify data/mart/location-reference-bundle.zip` checks that zip against its manifest.
-- `python -m ingest.build --fixtures` builds a tiny test project used to check the models.
-- `python -m pytest` runs the tests.
-
-Without a local build, the app downloads the [location data release](https://github.com/Jamie-Packer/healthcare-location-finder/releases/tag/data-latest). If that fails, it opens the small sample in `data/sample/`.
-
-## Source files
-
-Downloaded files keep the publisher's names, which are report ids.
-
-Organisation Data Service reports:
-
-| File | Contents |
+| Command | Purpose |
 | --- | --- |
-| `etr.csv` | NHS trusts |
-| `ets.csv` | NHS trust sites |
-| `ephp.csv` | Independent sector healthcare providers |
-| `ephpsite.csv` | Sites of those providers |
-| `eother.csv` | Other NHS organisations, including integrated care boards |
-| `wlhb.csv` | Welsh health boards |
-| `wlhbsite.csv` | Sites of those boards |
-| `epraccur.csv` | GP practices. The build keeps the Welsh rows |
-| `niorg.csv` | Northern Ireland organisations, used for the trust list |
-| `npraccur.csv` | Northern Ireland GP practices |
+| `python -m ingest.build --raw <source-dir> --out <out-dir>` | Build a verified local release from pinned source files |
+| `python -m ingest.refresh --out <out-dir>` | Acquire public registers, run coverage checks and build a verified package |
+| `python -m ingest.bundle verify <release-dir>` | Independently verify manifest checksums, wire files, projections and evidence |
+| `python -m pytest` | Run the automated regression test suite |
 
-The Care Quality Commission active-locations file is the England register of care homes, hospitals, GP practices and other registered services.
+## Documentation
 
-Care Inspectorate Wales, the Care Inspectorate and RQIA add adult social care in Wales, Scotland and Northern Ireland. Columns that name people are dropped when those files are converted. Children's services, fostering, adoption and adult day care are left out.
+- [Reference bundle guide](docs/reference_bundle.md): publication contract, source projection rules, freshness/degradation policy and channel promotion/rollback procedures.
+- [Data dictionary](docs/data_dictionary.md): full table, column, key and constraint definitions for all 24 Parquet tables.
 
-Public Health Scotland publishes the Scottish hospital list, the GP practice list and the lookup from council area to NHS board.
+## Licence and attribution
 
-Office for National Statistics abbreviations: `CTRY` country, `RGN` region, `CTY` county, `LAD` local authority district, `ICB` integrated care board, `SICBL` sub-integrated care board location. `NSPL` is the National Statistics Postcode Lookup. The Welsh health board and the Northern Ireland commissioning area come from its sub-integrated care board column.
+The code is released under the [MIT License](LICENSE). Each data release includes product-specific attribution and links in `ATTRIBUTION.md` and `manifest.json`; preserve that attribution with any extracts.
 
-## Refresh
-
-A GitHub Actions workflow checks the sources every Monday at 04:00 UTC (04:00 GMT, or 05:00 during British Summer Time). When a source has changed and the row counts stay inside the usual range, it replaces the `data-latest` release and creates one immutable release named `data-<build_id>`. It also publishes when the source files are unchanged but the output contract has changed, so a new schema is not left unpublished. The second release is not replaced by a later run. A run that finds nothing to publish does not create one.
-
-`data-latest` includes the parquet tables, `manifest.json`, `source-cache.zip`, and `location-reference-bundle.zip` with a `.sha256` file beside it. The zip is the current reference: sites, places, membership, names and identifiers, plus the dictionary and coverage notes for that build. How to check, load and replace that zip is in [docs/reference_bundle.md](docs/reference_bundle.md). The column definitions are in [docs/data_dictionary.md](docs/data_dictionary.md).
-
-If one source fails, the refresh reuses its last good copy, marks it stale, and still publishes the sources that worked. The manifest status is `degraded` when a source was reused and `partial` when a source was left out. The workflow run then fails and opens an issue naming the source. If a required England source has no saved copy, nothing is published and the previous release stays. The bundle checks run before either release is updated. A failed check leaves both releases as they were.
-
-The first build after a new country is added needs a manual run with "force" ticked, because the new rows fall outside the usual range.
-
-Built parquet files are not stored in git. GitHub pauses a scheduled workflow after 60 days without repository activity, such as a commit, issue or pull request. The workflow updates the release notes on every check.
-
-## Deploy
-
-Streamlit Community Cloud can run `app/streamlit_app.py` from this repository with `requirements.txt` and Python 3.12. The app reads the `data-latest` release without a token, so the repository must be public and the release must exist before you share the app. To create it, run the "Refresh location data" workflow once with "force" ticked. If the download fails, the app shows the bundled sample with a warning and tries again on the next page load.
-
-The theme lives in `.streamlit/config.toml`, with fonts loaded in `app/theme.py`.
-
-## Data and licence
-
-The code in this repository is licensed under the [MIT License](LICENSE). Source datasets are used under the [Open Government Licence](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Attribute NHS England, the Care Quality Commission, Care Inspectorate Wales, Public Health Scotland, the Care Inspectorate, RQIA and the Office for National Statistics when you republish extracts.
-
-Contains OS data © Crown copyright and database right. Contains Royal Mail data © Royal Mail copyright and database right. Contains National Statistics data © Crown copyright and database right. See the [ONS geography licences](https://www.ons.gov.uk/methodology/geography/licences).
+Public source data is used under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/) and applicable [ONS geography licences](https://www.ons.gov.uk/methodology/geography/licences).

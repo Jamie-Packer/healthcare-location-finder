@@ -1,0 +1,21 @@
+version: 2
+
+sources:
+  - name: facts
+    schema: main
+    tables:
+      - name: source_edition
+      - name: source_record
+      - name: source_observation
+      - name: source_name
+      - name: source_identifier
+      - name: source_address
+      - name: source_attribute
+      - name: source_relationship
+      - name: eligible_site_observations
+      - name: location_record
+      - name: location_group
+      - name: organisation_record
+      - name: search_entity
+      - name: entity_location
+      - name: entity_alias

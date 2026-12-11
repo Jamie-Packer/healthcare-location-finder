@@ -1,603 +1,499 @@
-"""Search current healthcare locations and download a table of sites."""
-
-from __future__ import annotations
+"""Search and download current locations, with linked organisations available on selection."""
 
 import base64
-import html
-import re
-from io import BytesIO
+from collections import Counter
+import hashlib
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 import streamlit as st
 
-from data import SAMPLE_WARNING, STALE_CACHE_WARNING, ensure_data
-from match_text import ALL_COLUMNS, DEFAULT_COLUMNS, chosen_columns, download_stem, strip_stopwords
+from app import catalogue as reader
+from app.data import APP_VERSION, ReleaseUnavailable, STALE_CACHE_WARNING, ensure_data
+from ingest.v2.filters import canonical_filters
+from ingest.v2.identity import normalise
+from ingest.v2.release_io import READ_ERRORS, repository
 
-
-def _flag_uri(name: str) -> str:
-    path = Path(__file__).resolve().parent / "assets" / "flags" / name
-    payload = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:image/svg+xml;base64,{payload}"
-
-
-FLAGS = {
-    "United Kingdom": _flag_uri("united-kingdom.svg"),
-    "England": _flag_uri("england.svg"),
-    "Scotland": _flag_uri("scotland.svg"),
-    "Wales": _flag_uri("wales.svg"),
-    "Northern Ireland": _flag_uri("northern-ireland.svg"),
-}
-COUNTRY_CHOICES = ("United Kingdom", "England", "Scotland", "Wales", "Northern Ireland")
-TYPE_LABELS = {
-    "country": "Country",
-    "region": "Region",
-    "health_board": "Health board",
-    "hsc_trust": "HSC trust area",
-    "icb": "Integrated care board",
-    "county": "County",
-    "local_authority": "Local authority",
-    "postcode": "Postcode",
-    "provider": "Provider",
-    "site": "Site",
-}
-TYPE_ORDER = list(TYPE_LABELS)
-SERVICES = {
-    "hospital": "Hospital",
-    "care home": "Care home",
-    "gp": "GP",
-    "home care": "Home care",
-    "other": "Other",
-}
-SERVICE_HELP = "Leave empty to include every service type."
-COLUMN_LABELS = {
-    "name": "name",
-    "parent_name": "parent_name",
-    "address": "address",
-    "town": "town",
-    "postcode": "postcode",
-    "postcode_compact": "postcode_compact",
-    "country_name": "country",
-    "local_authority_name": "local_authority",
-    "local_authority_code": "local_authority_code",
-    "county_name": "county",
-    "county_code": "county_code",
-    "region_name": "region",
-    "region_code": "region_code",
-    "health_area_name": "health_area",
-    "health_area_type": "health_area_type",
-    "health_area_code": "health_area_code",
-    "health_area_ods_code": "health_area_ods_code",
-    "location_id": "location_id",
-    "parent_code": "parent_code",
-    "nhs_code": "nhs_code",
-    "nhs_code_system": "nhs_code_system",
-    "regulator": "regulator",
-    "regulator_id": "regulator_id",
-    "service_type": "service_type",
-    "source": "source",
-    "valid_from": "valid_from",
-    "valid_to": "valid_to",
-    "match_string": "match_string",
-}
-# Withhold Excel well below the spreadsheet row limit so a very large extract
-# stays a CSV. A full England download is still offered as Excel.
-EXCEL_MAX_ROWS = 200_000
-LARGE_EXPORT_ROWS = 20_000
-TABLE_ROWS = 500
+QUERY_ERRORS = READ_ERRORS + (duckdb.Error,)
+ENTITY_TYPE_LABELS = {"icb": "ICB", "hsc_trust_area": "HSC trust area"}
 
 GUIDE = """
-1. **Country or search.** Choose a country to list its sites, or the United Kingdom
-   to list every site. Or type a place: a county, a trust, a hospital, a postcode,
-   an NHS code or a regulator id.
-2. **Pick a place.** If you searched, choose a result. A result can be a country,
-   a health board, an integrated care board, an HSC trust area, a provider or a
-   single site.
-3. **Narrow it down.** Pick services, or leave them empty to keep everything.
-   A chosen country also narrows a place you searched. **Columns** changes what
-   the table shows.
-4. **Download.** Prepare a CSV, or an Excel file when the extract is small enough.
-   It has one row per site, with the columns you chose.
-
-**Full guide**, top right, covers what is included and what each column means.
+1. Choose a country or service, or search by name, area, postcode, organisation or code.
+2. Click any row and open **Linked organisations** to see which organisations are associated with that location.
+3. Open **Download** to export every matching location (or just the selected location).
 """
 
-
-def _escape_like(value: str) -> str:
-    return re.sub(r"([%_\\])", r"\\\1", value.strip())
-
-
-def _like(value: str) -> str:
-    return f"%{_escape_like(value)}%"
-
-
-@st.cache_resource
-def _connection() -> duckdb.DuckDBPyConnection:
-    return duckdb.connect()
-
-
-@st.cache_data(show_spinner=False, max_entries=256)
-def _search(
-    search_path: str,
-    query: str,
-    stamp: str,
-    links_path: str | None = None,
-    location_path: str | None = None,
-    aliases_path: str | None = None,
-    services: tuple[str, ...] = (),
-    countries: tuple[str, ...] = (),
-) -> pd.DataFrame:
-    order = "case entity.entity_type " + " ".join(
-        f"when '{entity_type}' then {index}" for index, entity_type in enumerate(TYPE_ORDER)
-    ) + " else 99 end"
-    columns = {
-        row[0]
-        for row in _connection().execute("describe select * from read_parquet(?)", [search_path]).fetchall()
-    }
-    current_only = "and entity.site_count > 0" if "site_count" in columns else ""
-    like_query = _like(query)
-    prefix_query = f"{_escape_like(query)}%"
-    trimmed = query.strip()
-
-    params: list[str] = [search_path, like_query]
-    if aliases_path:
-        match_sql = (
-            "(entity.search_text ilike ? escape '\\' "
-            "or exists (select 1 from read_parquet(?) as alias "
-            "where alias.entity_id = entity.entity_id "
-            "and alias.alias_text ilike ? escape '\\'))"
-        )
-        params.extend([aliases_path, like_query])
-    else:
-        match_sql = "entity.search_text ilike ? escape '\\'"
-
-    scope_sql = ""
-    if (services or countries) and links_path and location_path:
-        filter_sql, filter_params = _filters(services, countries)
-        scope_sql = (
-            "and exists ("
-            "select 1 from read_parquet(?) as links "
-            "inner join read_parquet(?) as location "
-            "on links.location_id = location.location_id "
-            f"where links.entity_id = entity.entity_id and {filter_sql}"
-            ")"
-        )
-        params.extend([links_path, location_path, *filter_params])
-
-    params.extend([trimmed, trimmed, prefix_query])
-    return _connection().cursor().execute(
-        f"""
-        select entity.entity_id, entity.entity_type, entity.name, entity.code
-        from read_parquet(?) as entity
-        where {match_sql}
-        {current_only}
-        {scope_sql}
-        order by
-            case
-                when upper(coalesce(entity.code, '')) = upper(?) then 0
-                when upper(entity.name) = upper(?) then 1
-                when upper(entity.name) like upper(?) escape '\\' then 2
-                else 3
-            end,
-            {order},
-            length(entity.name),
-            entity.entity_id
-        limit 30
-        """,
-        params,
-    ).df()
+COUNTRIES = ("United Kingdom", "England", "Scotland", "Wales", "Northern Ireland")
+CATEGORIES = {"hospital": "Hospital", "gp": "GP practice", "care_home": "Care home", "home_care": "Home care", "other": "Other"}
+MIME_TYPES = {"csv": "text/csv", "json": "application/json",
+              "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+DETAIL_LABELS = {"name": "Name", "identifier": "Code", "address": "Address", "category": "Service",
+                 "organisation_assertion": "Organisation", "geography": "Area"}
+RELATION_LABELS = {
+    "operator_of_source_record": "Operates service",
+    "registered_provider_of_source_record": "Registered provider",
+    "commissioner_of_source_record": "Commissioner",
+    "geography_of_source_record": "Health area",
+    "directed_by": "Directed by",
+    "subdivision_of": "Parent organisation",
+    "other": "Associated organisation",
+}
+SYSTEM_LABELS = {
+    "ods": "NHS England ODS",
+    "cqc_location": "CQC",
+    "ciw_service": "Care Inspectorate Wales",
+    "care_inspectorate_service": "Care Inspectorate",
+    "rqia_service": "RQIA",
+    "phs_hospital": "Public Health Scotland",
+    "phs_practice": "Public Health Scotland",
+    "hsc_seed_site": "HSC hospital list",
+}
+COLUMN_OPTIONS = (
+    ("display_name", "Location"),
+    ("display_postcode", "Postcode"),
+    ("display_town", "Town"),
+    ("county_or_council", "County / Council"),
+    ("country_names", "Country"),
+    ("service_categories", "Services"),
+    ("linked_organisations", "Linked orgs"),
+    ("display_address", "Address"),
+    ("county", "County"),
+    ("local_authority", "Local authority"),
+    ("health_area", "Health area"),
+    ("organisation_names", "Organisation names"),
+    ("member_record_count", "Register records"),
+    ("qualified_identifiers", "Register codes"),
+)
+DEFAULT_COLUMNS = (
+    "display_name",
+    "display_postcode",
+    "display_town",
+    "county_or_council",
+    "country_names",
+    "service_categories",
+    "linked_organisations",
+)
 
 
-def _filters(services: tuple[str, ...], countries: tuple[str, ...]) -> tuple[str, list[str]]:
-    clauses: list[str] = []
-    params: list[str] = []
-    if services:
-        marks = ", ".join("?" for _ in services)
-        clauses.append(f"location.service_type in ({marks})")
-        params.extend(services)
-    if countries:
-        marks = ", ".join("?" for _ in countries)
-        clauses.append(f"location.country_name in ({marks})")
-        params.extend(countries)
-    if not clauses:
-        return "", []
-    return " and ".join(clauses), params
+def releases_url(catalogue=None):
+    repo = getattr(catalogue, "repo", None)
+    if not repo:
+        try:
+            repo = repository()
+        except Exception:
+            return None
+    tag = getattr(catalogue, "release_tag", None)
+    if tag:
+        return f"https://github.com/{repo}/releases/tag/{tag}"
+    return f"https://github.com/{repo}/releases"
 
 
-def _query_sites(
-    links_path: str,
-    location_path: str,
-    entity_id: str | None,
-    services: tuple[str, ...],
-    countries: tuple[str, ...],
-    columns: tuple[str, ...],
-    limit: int | None,
-) -> pd.DataFrame:
-    filter_sql, filter_params = _filters(services, countries)
-    available = {
-        row[0]
-        for row in _connection().execute("describe select * from read_parquet(?)", [location_path]).fetchall()
-    }
-    columns = tuple(name for name in columns if name in available) or ("name",)
-    selected = ", ".join(f"location.{name}" for name in columns)
-    limit_sql = f"limit {int(limit)}" if limit else ""
-    if entity_id is None:
-        where_sql = f"where {filter_sql}" if filter_sql else ""
-        frame = _connection().cursor().execute(
-            f"""
-            select {selected}
-            from read_parquet(?) as location
-            {where_sql}
-            order by location.name
-            {limit_sql}
-            """,
-            [location_path, *filter_params],
-        ).df()
-    else:
-        where_sql = f"and {filter_sql}" if filter_sql else ""
-        frame = _connection().cursor().execute(
-            f"""
-            select {selected}
-            from read_parquet(?) as links
-            inner join read_parquet(?) as location
-                on links.location_id = location.location_id
-            where links.entity_id = ?
-            {where_sql}
-            order by location.name
-            {limit_sql}
-            """,
-            [links_path, location_path, entity_id, *filter_params],
-        ).df()
-    frame = frame.rename(columns=COLUMN_LABELS)
-    if "match_string" in frame.columns:
-        frame["match_string"] = frame["match_string"].map(strip_stopwords)
-    return frame
+def from_key(filters):
+    return {name: values[0] if name == "text" else values for name, values in filters}
 
 
-@st.cache_data(show_spinner=False, max_entries=256)
-def _count(
-    links_path: str,
-    location_path: str,
-    entity_id: str | None,
-    services: tuple[str, ...],
-    countries: tuple[str, ...],
-    stamp: str,
-) -> int:
-    filter_sql, filter_params = _filters(services, countries)
-    if entity_id is None:
-        where_sql = f"where {filter_sql}" if filter_sql else ""
-        row = _connection().cursor().execute(
-            f"""
-            select count(*)
-            from read_parquet(?) as location
-            {where_sql}
-            """,
-            [location_path, *filter_params],
-        ).fetchone()
-    else:
-        where_sql = f"and {filter_sql}" if filter_sql else ""
-        row = _connection().cursor().execute(
-            f"""
-            select count(*)
-            from read_parquet(?) as links
-            inner join read_parquet(?) as location
-                on links.location_id = location.location_id
-            where links.entity_id = ?
-            {where_sql}
-            """,
-            [links_path, location_path, entity_id, *filter_params],
-        ).fetchone()
-    return int(row[0])
+def _extract_geo(text, prefixes):
+    if pd.isna(text) or not text:
+        return None
+    found = []
+    for line in str(text).splitlines():
+        kind, sep, rest = line.partition(": ")
+        if sep and kind in prefixes:
+            name = rest.rsplit(" (", 1)[0].strip()
+            if name and name not in found:
+                found.append(name)
+    return " · ".join(found) if found else None
 
 
-@st.cache_data(show_spinner=False, max_entries=32)
-def _preview(
-    links_path: str,
-    location_path: str,
-    entity_id: str | None,
-    services: tuple[str, ...],
-    countries: tuple[str, ...],
-    columns: tuple[str, ...],
-    stamp: str,
-) -> pd.DataFrame:
-    frame = _query_sites(
-        links_path,
-        location_path,
-        entity_id,
-        services,
-        countries,
-        columns,
-        TABLE_ROWS,
+def _extract_org_names(text):
+    if pd.isna(text) or not text:
+        return []
+    found = []
+    for line in str(text).splitlines():
+        name = line.rsplit(" (", 1)[0].strip()
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+def _format_preview(preview):
+    frame = pd.DataFrame(index=preview.index)
+    frame["display_name"] = preview["display_name"]
+    frame["display_postcode"] = preview["display_postcode"]
+    frame["display_town"] = preview["display_town"]
+    counties = preview["geographies"].map(lambda value: _extract_geo(value, {"county"}))
+    councils = preview["geographies"].map(lambda value: _extract_geo(value, {"local_authority"}))
+    frame["county"] = counties
+    frame["local_authority"] = councils
+    frame["county_or_council"] = counties.fillna(councils)
+    frame["country_names"] = preview["country_names"].map(
+        lambda value: " · ".join(str(value).splitlines()), na_action="ignore"
     )
-    text = [name for name in frame.columns if pd.api.types.is_string_dtype(frame[name])]
-    frame[text] = frame[text].fillna("")
+    frame["service_categories"] = preview["service_categories"].map(
+        lambda kinds: " · ".join(CATEGORIES.get(kind, kind) for kind in str(kinds).splitlines()),
+        na_action="ignore",
+    )
+    org_lists = preview["associated_organisations"].map(_extract_org_names)
+    frame["linked_organisations"] = (
+        preview["organisation_count"].fillna(0).astype(int)
+        if "organisation_count" in preview.columns
+        else org_lists.map(len)
+    )
+    frame["display_address"] = preview["display_address"]
+    frame["health_area"] = preview["geographies"].map(
+        lambda value: _extract_geo(value, {"icb", "health_board", "hsc_trust_area"})
+    )
+    frame["organisation_names"] = org_lists.map(lambda names: " · ".join(names) if names else None)
+    frame["member_record_count"] = preview["member_record_count"]
+    frame["qualified_identifiers"] = preview["qualified_identifiers"].map(
+        lambda value: " · ".join(str(value).splitlines()), na_action="ignore"
+    )
     return frame
 
 
-def _excel(frame: pd.DataFrame) -> bytes:
-    buffer = BytesIO()
-    frame.to_excel(buffer, index=False)
-    return buffer.getvalue()
+@st.cache_data(max_entries=64, show_spinner=False)
+def find(_catalogue, digest, text, filters):
+    return reader.find(_catalogue, text, from_key(filters), include_locations=False)
 
 
-def _reset_columns() -> None:
-    st.session_state["columns"] = list(DEFAULT_COLUMNS)
+@st.cache_data(max_entries=32, show_spinner=False)
+def results(_catalogue, digest, filters):
+    return reader.results(_catalogue, from_key(filters), 0)
 
 
-def _service_summary(services: tuple[str, ...]) -> str:
-    if not services:
-        return "all service types"
-    return ", ".join(label for name, label in SERVICES.items() if name in services)
+@st.cache_data(max_entries=32, show_spinner=False)
+def detail(_catalogue, digest, filters, group):
+    return reader.detail(_catalogue, from_key(filters), group)
 
 
-def _country_summary(countries: tuple[str, ...]) -> str:
-    if not countries:
-        return "all countries"
-    return ", ".join(countries)
-
-
-def _country_slug(name: str) -> str:
+def country_slug(name):
     return name.lower().replace(" ", "-")
 
 
-def _flag_rules() -> str:
+def country_menu():
+    selected = st.session_state.get("country", COUNTRIES[0])
+    menu = f"country-menu-{country_slug(selected)}"
     rules = []
-    for name, uri in FLAGS.items():
-        rules.append(
-            f'[class*="st-key-country-option-{_country_slug(name)}"] button {{'
-            f'background-image: url("{uri}");}}'
-        )
-    return " ".join(rules)
-
-
-def _selected_country() -> str | None:
-    selected = st.session_state.get("country")
-    if selected not in COUNTRY_CHOICES:
-        return None
-    return selected
-
-
-def _icon_css(selected: str | None) -> str:
-    flag = FLAGS.get(selected or "")
-    trigger = (
-        f'background-image: url("{flag}"); padding-left: 2.55rem;'
-        if flag
-        else "padding-left: 0.85rem;"
-    )
-    return (
-        "[class*='st-key-country-menu'] [data-testid='stPopoverButton']"
-        f" {{ {trigger} }}"
-        "[class*='st-key-country-menu'] [data-testid='stPopoverButton'] > div > div:first-child"
-        " { justify-content: flex-start !important; }"
-        + _flag_rules()
-    )
-
-
-def _country_dropdown() -> str | None:
-    selected = _selected_country()
-    label = selected or "Select a country"
-    menu_key = f"country-menu-{_country_slug(selected) if selected else 'none'}"
-    with st.popover(label, key=menu_key, width="stretch"):
-        for name in COUNTRY_CHOICES:
-            if st.button(name, key=f"country-option-{_country_slug(name)}", width="stretch"):
+    for name in COUNTRIES:
+        slug = country_slug(name)
+        path = Path(__file__).parent / "assets" / "flags" / f"{slug}.svg"
+        uri = "data:image/svg+xml;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+        trigger = f', .st-key-{menu} [data-testid="stPopoverButton"]' if name == selected else ""
+        rules.append(f'.st-key-country-option-{slug} button{trigger} {{background-image:url("{uri}"); padding-left:2.55rem}}')
+    st.html("<style>" + "".join(rules) + "</style>")
+    with st.popover(selected, key=menu, width="stretch"):
+        for name in COUNTRIES:
+            if st.button(name, key=f"country-option-{country_slug(name)}", width="stretch"):
                 st.session_state["country"] = name
                 st.rerun()
-        if selected is not None and st.button("Clear country", key="country-clear", width="stretch"):
-            st.session_state["country"] = None
-            st.rerun()
-    return selected
+    return [] if selected == COUNTRIES[0] else [selected]
 
 
-def _summary(total: int, place: str, services: tuple[str, ...], countries: tuple[str, ...], nationwide: bool) -> str:
-    detail = _service_summary(services)
-    if not nationwide:
-        detail = f"{detail} · {_country_summary(countries)}"
-    return (
-        f'<div class="summary">{total:,} current sites '
-        f"<span>in {html.escape(place)} · {html.escape(detail)}</span></div>"
-    )
+def discovery(catalogue, filters):
+    text = st.text_input("Search", placeholder="Name, area, postcode, organisation or code", max_chars=160).strip()
+    if not text:
+        return True
+    if not normalise(text):
+        return False
+    base_filters = canonical_filters(filters)
+    choices = find(catalogue, catalogue.manifest_sha256, text, base_filters)
+    names = Counter(row[6] for row in choices if row[1] == "organisation" and row[6])
+    raw_labels = {}
+    for eid, kind, name, code, _, site_count, name_key, _ in choices:
+        if kind == "country" and filters.get("country"):
+            continue
+        facet = {"organisation": "organisation", "postcode": "postcode", "country": "country"}.get(kind, "area")
+        value = {"postcode": code, "country": name}.get(facet, eid)
+        suffix = f" ({code})" if code and code != name else ""
+        kind_label = ENTITY_TYPE_LABELS.get(kind, kind.replace("_", " ").capitalize())
+        base_label = f"{name}{suffix} · {kind_label}"
+        raw_labels[eid] = (base_label, facet, [value], name_key, name, site_count)
+
+    label_counts = Counter(item[0] for item in raw_labels.values())
+    options = {}
+    seen_labels = set()
+    for eid, (base_label, facet, values, name_key, name, site_count) in raw_labels.items():
+        if facet == "organisation" and name_key and names[name_key] > 1:
+            group_label = f"All organisations named {name}"
+            if ("same_name", name_key) not in options:
+                options[("same_name", name_key)] = (group_label, facet, [])
+                seen_labels.add(group_label)
+        label = base_label
+        if label_counts[base_label] > 1 or label in seen_labels:
+            token_tail = eid.split(":", 1)[-1].rsplit("_", 1)[-1]
+            sites_note = f", {site_count} {'site' if site_count == 1 else 'sites'}" if site_count is not None else ""
+            width = 6
+            label = f"{base_label} [id {token_tail[:width]}{sites_note}]"
+            while label in seen_labels and width < len(token_tail):
+                width += 4
+                label = f"{base_label} [id {token_tail[:width]}{sites_note}]"
+        seen_labels.add(label)
+        options[eid] = (label, facet, values)
+    if options:
+        token = hashlib.sha256(repr((text, base_filters)).encode()).hexdigest()
+        picked = st.selectbox(
+            "Narrow to a specific place or organisation (optional)",
+            [None, *options],
+            format_func=lambda option: options[option][0] if option else "All locations matching your search",
+            key=f"place-{catalogue.manifest_sha256}-{token}",
+        )
+        if picked:
+            _, facet, values = options[picked]
+            if isinstance(picked, tuple):
+                matches = reader.same_name(catalogue, picked[1], from_key(base_filters))
+                values = [oid for oid, _, _, _ in matches]
+            filters[facet] = values
+            return True
+    filters["text"] = text
+    return True
 
 
-def _show_place(
-    links_path: str,
-    location_path: str,
-    entity_id: str | None,
-    services: tuple[str, ...],
-    countries: tuple[str, ...],
-    columns: tuple[str, ...],
-    place: str,
-    file_label: str,
-    stamp: str,
-    nationwide: bool,
-) -> None:
-    total = _count(links_path, location_path, entity_id, services, countries, stamp)
-    st.html(_summary(total, place, services, countries, nationwide))
-    if total == 0:
-        st.info("No sites for this place and filter. Change the country or the service to widen it.")
-        return
-
-    sites = _preview(links_path, location_path, entity_id, services, countries, columns, stamp)
-    st.dataframe(sites, width="stretch", hide_index=True)
-    excel_ok = total <= EXCEL_MAX_ROWS
-    if total > TABLE_ROWS:
-        note = f"Showing the first {TABLE_ROWS} sites. The download has all {total:,}, one row per site."
-    else:
-        note = "The download has one row for every site in this filter."
-    if not excel_ok:
-        note += " It is too large for Excel, so it comes as CSV only."
-    elif total > LARGE_EXPORT_ROWS:
-        note += f" Preparing {total:,} rows can take a moment."
-    st.caption(note)
-
-    identity = entity_id or "all"
-    token = f"{stamp}|{identity}|{','.join(services)}|{','.join(countries)}|{','.join(columns)}"
-    if st.session_state.get("export_token") != token:
-        st.session_state["export_token"] = token
-        st.session_state.pop("export_csv", None)
-        st.session_state.pop("export_xlsx", None)
-        st.session_state.pop("export_stem", None)
-
-    file_stem = download_stem(file_label)
-    with st.container(horizontal=True):
-        if st.button("Prepare download", type="primary"):
-            with st.spinner("Preparing your files..."):
-                everything = _query_sites(
-                    links_path, location_path, entity_id, services, countries, columns, None
-                )
-                st.session_state["export_csv"] = everything.to_csv(index=False).encode("utf-8")
-                st.session_state["export_xlsx"] = _excel(everything) if excel_ok else None
-                st.session_state["export_stem"] = file_stem
-
-        if st.session_state.get("export_csv") and st.session_state.get("export_token") == token:
-            stem = st.session_state.get("export_stem") or file_stem
-            st.download_button(
-                "Download CSV",
-                st.session_state["export_csv"],
-                file_name=f"{stem}.csv",
-                mime="text/csv",
-                icon=":material/download:",
+def column_picker():
+    with st.popover("Columns", icon=":material/view_column:", width="stretch"):
+        st.caption("Choose which columns to show in the table.")
+        selected = []
+        for key, label in COLUMN_OPTIONS:
+            checked = st.checkbox(
+                label,
+                value=st.session_state.get(f"col-{key}", key in DEFAULT_COLUMNS),
+                key=f"col-{key}",
             )
-            if st.session_state.get("export_xlsx"):
-                st.download_button(
-                    "Download Excel",
-                    st.session_state["export_xlsx"],
-                    file_name=f"{stem}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    icon=":material/download:",
+            if checked:
+                selected.append(key)
+        if not selected:
+            st.caption("Location is always shown when no other columns are ticked.")
+            return ["display_name"]
+        return selected
+
+
+def show_details(catalogue, filters, group, location_name=None):
+    with st.expander("Linked organisations"):
+        if group is None:
+            st.write("Select a row in the table above to see which organisations are linked to that location.")
+            return
+        try:
+            facts = detail(catalogue, catalogue.manifest_sha256, filters, group)
+            records = facts[(facts.detail_kind == "identifier") & (facts.native_label == "native_id")]
+            source_labels = {
+                r.source_record_id: SYSTEM_LABELS.get(r.identifier_system, r.identifier_system or "Public register")
+                for r in records.itertuples()
+            }
+            record_codes = {
+                r.source_record_id: f"{r.identifier_system}: {r.value_text}"
+                for r in records.itertuples()
+            }
+
+            orgs = facts[facts.detail_kind == "organisation_assertion"].copy()
+            if location_name:
+                st.caption(f"Organisations associated with **{location_name}**")
+            if orgs.empty:
+                st.info("No linked organisations are recorded for this location.")
+            else:
+                orgs["Organisation"] = orgs["value_text"]
+                orgs["Role"] = orgs["relation_kind"].map(
+                    lambda value: RELATION_LABELS.get(value, str(value).replace("_", " ").capitalize())
+                    if pd.notna(value) and value else "Associated organisation"
                 )
+                orgs["Reported by"] = orgs["source_record_id"].map(source_labels).fillna("Public register")
+                orgs["Status"] = orgs["current_eligible"].map(lambda ok: "Current" if ok else "Earlier or uncertain")
+                orgs["ID"] = orgs["organisation_id"].map(
+                    lambda oid: str(oid).rsplit("_", 1)[-1][:6] if pd.notna(oid) and oid else "-"
+                )
+                deduped = orgs.drop_duplicates(subset=["organisation_id", "Role", "Reported by", "Status"])
+                cols = ["Organisation", "Role", "Reported by"]
+                if deduped.groupby("Organisation")["organisation_id"].nunique().gt(1).any():
+                    cols.insert(1, "ID")
+                if not deduped["current_eligible"].all():
+                    cols.append("Status")
+                st.dataframe(deduped[cols], hide_index=True, width="stretch")
+
+            if st.checkbox("Show full register details (names, codes and addresses)", key=f"raw-details-{group}"):
+                fields = facts[facts.detail_kind.isin(DETAIL_LABELS)].copy()
+                fields["Source record"] = fields.source_record_id.map(record_codes).fillna(fields.source_record_id)
+                fields["Field"] = fields.detail_kind.map(DETAIL_LABELS)
+                fields.loc[(fields.detail_kind == "name") & ~fields.current_eligible, "Field"] = "Other recorded name"
+                fields.loc[(fields.detail_kind == "organisation_assertion") & ~fields.current_eligible, "Field"] = "Earlier or uncertain organisation link"
+                fields.loc[(fields.detail_kind == "geography") & ~fields.current_eligible, "Field"] = "Earlier or uncertain area"
+                fields["Recorded value"] = fields.value_text
+                category_rows = fields.detail_kind == "category"
+                fields.loc[category_rows, "Recorded value"] = fields.loc[category_rows, "value_text"].map(
+                    lambda value: CATEGORIES.get(value, value)
+                )
+                association = fields.detail_kind == "organisation_assertion"
+                fields.loc[association, "Recorded value"] = fields.loc[association, "value_text"].str.cat(
+                    fields.loc[association, "relation_kind"].map(
+                        lambda value: RELATION_LABELS.get(value, str(value).replace("_", " ").capitalize())
+                        if pd.notna(value) and value else "Associated organisation"
+                    ), sep=" · ")
+                st.dataframe(fields[["Source record", "Field", "Recorded value"]].drop_duplicates(),
+                             hide_index=True, width="stretch")
+                witnesses = facts[facts.detail_kind == "filter_witness"]
+                if not witnesses.empty:
+                    st.caption("Records matching the filters")
+                    matches = witnesses[["source_record_id", "value_text"]].copy()
+                    matches["source_record_id"] = matches.source_record_id.map(record_codes).fillna(matches.source_record_id)
+                    st.dataframe(matches.drop_duplicates().rename(columns={"source_record_id": "Source record",
+                                                                           "value_text": "Matched value"}),
+                                 hide_index=True, width="stretch")
+                ids = facts.loc[facts.evidence_table == "source_relationship", "evidence_id"].dropna().unique()
+                if len(ids) and st.checkbox("Show original relationship dates", key=f"claims-{group}"):
+                    st.dataframe(reader.related_claims(catalogue, group, ids), hide_index=True, width="stretch")
+        except QUERY_ERRORS:
+            st.error("The linked organisations could not be verified or loaded.")
 
 
-def main() -> None:
+def downloads(catalogue, filters, group, total):
+    with st.popover("Download", icon=":material/download:"):
+        selected_only = bool(group) and st.checkbox("Selected location only", key=f"only-{group}")
+        selection = (group,) if selected_only else ()
+        if selection:
+            st.caption("Exports the selected location only as CSV.")
+        elif total > reader.PREVIEW_ROWS:
+            st.caption(
+                f"Exports all {total:,} matching locations as CSV (not just the first {reader.PREVIEW_ROWS} shown above)."
+            )
+        else:
+            st.caption(f"Exports all {total:,} matching {'location' if total == 1 else 'locations'} as CSV.")
+
+        include_excel = st.checkbox(
+            "Also create an Excel workbook (.xlsx)",
+            help="Creates an Excel workbook alongside the CSV.",
+        )
+        token = (catalogue.manifest_sha256, canonical_filters(filters), selection, include_excel)
+        if st.session_state.get("export_parameters") != token:
+            st.session_state.pop("prepared_export", None)
+            st.session_state["export_parameters"] = token
+
+        if st.button("Prepare download", type="primary"):
+            try:
+                with st.spinner("Preparing the export…"):
+                    st.session_state["prepared_export"] = reader.exports(
+                        catalogue, filters, selection, False, include_excel
+                    )
+            except QUERY_ERRORS:
+                st.error("The export could not be prepared from the verified build.")
+
+        prepared = st.session_state.get("prepared_export")
+        if prepared:
+            files, _ = prepared
+            if include_excel and "locations.xlsx" not in files:
+                st.info(f"Excel supports up to {reader.MAX_EXCEL_ROWS:,} rows for this export.")
+            labels = {
+                "groups.csv": "Locations (CSV)",
+                "locations.xlsx": "Excel workbook (.xlsx)",
+                "selection.json": "Filter summary (JSON)",
+            }
+            for name, data in files.items():
+                if name in labels:
+                    st.download_button(labels[name], data, name, MIME_TYPES[name.rpartition(".")[2]], on_click="ignore")
+
+        url = releases_url(catalogue)
+        if url:
+            st.caption(
+                f"Need the full multi-table Parquet dataset or detailed register records? "
+                f"[Get it from GitHub Releases]({url})."
+            )
+
+
+def render():
+    heading, guide = st.columns([5, 1], vertical_alignment="center")
+    heading.title("Healthcare location reference")
+    if st.session_state.get("navigation_ready") and guide.button("Full guide", type="primary", width="stretch"):
+        st.switch_page("help.py")
+
     try:
-        paths = ensure_data()
-    except FileNotFoundError as exc:
+        catalogue = ensure_data()
+    except ReleaseUnavailable as exc:
+        st.caption(f"v{APP_VERSION} · UK")
         st.error(str(exc))
         return
 
-    heading, action = st.columns([6, 1], vertical_alignment="center")
-    with heading:
-        st.title("Healthcare location reference")
-    with action:
-        if st.button("Full guide", width="stretch"):
-            st.switch_page("help.py")
-    st.html(
-        '<p class="version">v0.4.0 · UK</p>'
-        f"<style>{_icon_css(_selected_country())}</style>"
-    )
-    st.html(
-        '<p class="lede">Find current healthcare sites and download a table of the ones you select.</p>'
-    )
-
-    if paths.source == "sample":
-        st.warning(SAMPLE_WARNING)
-    elif paths.source == "stale_cache":
-        st.warning(STALE_CACHE_WARNING)
-    elif paths.manifest.get("build_status") in {"degraded", "partial"}:
-        st.warning(
-            "Some sources in this build are stale or omitted. See Full guide for details."
-        )
-
-    with st.expander("How to use", expanded=False):
+    st.caption(f"v{APP_VERSION} · UK · Release: {catalogue.manifest['evaluation_date']}")
+    st.markdown("Find current healthcare locations and download the results.")
+    with st.expander("How to use"):
         st.markdown(GUIDE)
+    if catalogue.stale:
+        st.warning(STALE_CACHE_WARNING)
+    if catalogue.manifest["data_scope"] == "fixture":
+        st.info("Development fixture catalogue")
 
-    stamp = f"{paths.source}|{paths.manifest.get('built_at', '')}"
-
-    search_column, column_column = st.columns([5, 1], vertical_alignment="bottom")
-    with search_column:
-        query = st.text_input(
-            "Search",
-            key="query",
-            placeholder="Kent, NHS Lothian, Cardiff, or a postcode",
-        )
-    st.session_state.setdefault("columns", list(DEFAULT_COLUMNS))
-    with column_column:
-        with st.popover("Columns", icon=":material/view_column:", width="stretch"):
-            selected_column_names = st.multiselect(
-                "Table and download columns",
-                options=list(ALL_COLUMNS),
-                format_func=COLUMN_LABELS.get,
-                key="columns",
-            )
-            st.button("Default columns", on_click=_reset_columns, width="stretch")
-    service_column, country_column = st.columns(2, gap="medium", vertical_alignment="top")
-    with service_column:
-        st.html(
-            '<div class="field-label"><span>Service</span>'
-            f'<span class="field-help" tabindex="0" role="note" aria-label="{SERVICE_HELP}">'
-            "?"
-            f'<span class="field-help-tip">{SERVICE_HELP}</span>'
-            "</span></div>"
-        )
-        selected_services = st.pills(
-            "Service",
-            options=list(SERVICES),
-            format_func=SERVICES.get,
-            selection_mode="multi",
-            key="services",
-            label_visibility="collapsed",
-        )
-    with country_column:
-        st.html('<div class="field-label"><span>Country</span></div>')
-        country = _country_dropdown()
-    services = tuple(sorted(selected_services or []))
-    countries = () if country in (None, "United Kingdom") else (country,)
-    columns = chosen_columns(selected_column_names)
-    links_path = paths.links.as_posix()
-    location_path = paths.location.as_posix()
-
-    if len(query.strip()) < 2:
-        if country is None:
+    services, country = st.columns([3, 2], vertical_alignment="top")
+    with services:
+        categories = st.pills("Service", list(CATEGORIES), format_func=CATEGORIES.get,
+                              selection_mode="multi")
+    with country:
+        st.html('<div class="field-label">Country</div>')
+        countries = country_menu()
+    filters = {"country": countries, "category": categories or []}
+    try:
+        searchable = discovery(catalogue, filters)
+        if not searchable:
+            st.info("No locations found. Try a shorter name, a postcode or fewer filters.")
+            st.session_state.pop("prepared_export", None)
             return
-        place = "the United Kingdom" if country == "United Kingdom" else country
-        _show_place(
-            links_path,
-            location_path,
-            None if country == "United Kingdom" else f"country:{country}",
-            services,
-            (),
-            columns,
-            place,
-            "United Kingdom" if country == "United Kingdom" else country,
-            stamp,
-            True,
+        stored = canonical_filters(filters)
+        filter_key = hashlib.sha256(repr(stored).encode()).hexdigest()
+        count, preview = results(catalogue, catalogue.manifest_sha256, stored)
+    except QUERY_ERRORS:
+        st.error("The reference catalogue could not be verified or queried.")
+        return
+    if not count:
+        st.info("No locations found. Try a shorter name, a postcode or fewer filters.")
+        st.session_state.pop("prepared_export", None)
+        return
+
+    title, controls = st.columns([4, 1], vertical_alignment="center")
+    title.subheader(f"{count:,} {'location' if count == 1 else 'locations'}")
+    with controls:
+        visible_columns = column_picker()
+    if count > reader.PREVIEW_ROWS:
+        st.caption(
+            f"Showing the first {reader.PREVIEW_ROWS:,} locations. "
+            f"Use filters to narrow the list, or open Download to export all {count:,}."
         )
-        return
 
-    aliases_path = paths.aliases.as_posix() if paths.aliases else None
-    hits = _search(
-        paths.search.as_posix(),
-        query,
-        stamp,
-        links_path=links_path,
-        location_path=location_path,
-        aliases_path=aliases_path,
-        services=services,
-        countries=countries,
+    formatted = _format_preview(preview)
+    display = formatted[visible_columns].copy()
+    for col in visible_columns:
+        if col not in ("linked_organisations", "member_record_count"):
+            display[col] = display[col].fillna("Not recorded")
+
+    column_labels = dict(COLUMN_OPTIONS)
+    table_kwargs = {"height": 460} if len(display) > 10 else {}
+    selection = st.dataframe(
+        display,
+        key=f"locations-{catalogue.manifest_sha256}-{filter_key}",
+        on_select="rerun",
+        selection_mode="single-row",
+        hide_index=True,
+        width="stretch",
+        **table_kwargs,
+        column_config={
+            col: st.column_config.NumberColumn(
+                column_labels[col],
+                format="%d",
+                width="small",
+                help="Number of organisations linked to this location" if col == "linked_organisations" else None,
+            )
+            if col in ("linked_organisations", "member_record_count")
+            else st.column_config.TextColumn(
+                column_labels[col],
+                width="medium" if col == "display_name" else ("small" if col in ("display_postcode", "country_names") else None),
+            )
+            for col in visible_columns
+        },
     )
-    if hits.empty:
-        st.warning("No places found. Try a shorter name, a county, or a postcode.")
-        return
-
-    labels = []
-    for row in hits.itertuples(index=False):
-        kind = TYPE_LABELS.get(row.entity_type, row.entity_type)
-        code = f" ({row.code})" if row.code and row.code != row.name else ""
-        labels.append(f"{kind}: {row.name}{code}")
-    choice = st.selectbox("Places", options=range(len(labels)), format_func=lambda index: labels[index])
-    selected = hits.iloc[int(choice)]
-    _show_place(
-        links_path,
-        location_path,
-        str(selected.entity_id),
-        services,
-        countries,
-        columns,
-        str(selected["name"]),
-        str(selected["name"]),
-        stamp,
-        False,
-    )
+    if selection.selection.rows:
+        chosen = preview.iloc[selection.selection.rows[0]]
+        group = chosen.location_group_id
+        location_name = chosen.display_name
+    else:
+        group = None
+        location_name = None
+    show_details(catalogue, stored, group, location_name)
+    downloads(catalogue, filters, group, count)
 
 
-main()
+if __name__ == "__main__":
+    render()

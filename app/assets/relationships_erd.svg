@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 440" role="img" aria-labelledby="erd-title erd-desc" style="width:100%;max-width:820px;height:auto;display:block;margin:0.75rem auto">
+  <title id="erd-title">Detailed entity relationship diagram for key published Parquet tables</title>
+  <desc id="erd-desc">Crow's-foot entity relationship diagram showing key Parquet tables: location_group_export.parquet has one-to-many member claims in group_member_detail.parquet joined on reference_build_id and location_group_id. Each member claim links optionally to zero or one organisation.parquet row with a recorded role, and traces back to source_edition.parquet indirectly through source_observation_id.</desc>
+
+  <!-- Canvas -->
+  <rect width="820" height="440" rx="14" fill="#1d1a16" stroke="#3b362e" stroke-width="1"/>
+
+  <!-- Entity 1: location_group_export.parquet -->
+  <g>
+    <rect x="24" y="24" width="256" height="202" rx="10" fill="#26211b" stroke="#d4a24c" stroke-width="1.8"/>
+    <path d="M24 34 Q24 24 34 24 H270 Q280 24 280 34 V64 H24 Z" fill="#382d1e"/>
+    <text x="38" y="42" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="600">location_group_export</text>
+    <text x="38" y="57" fill="#e0b867" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">location_group_export.parquet</text>
+    <line x1="24" y1="64" x2="280" y2="64" stroke="#6b5635" stroke-width="1"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+      <text x="38" y="84" fill="#d4a24c" font-weight="600">PK</text>
+      <text x="64" y="84" fill="#ece6da">reference_build_id</text>
+      <text x="38" y="103" fill="#d4a24c" font-weight="600">PK</text>
+      <text x="64" y="103" fill="#ece6da">location_group_id</text>
+      <line x1="36" y1="113" x2="268" y2="113" stroke="#3b362e" stroke-width="1"/>
+      <text x="38" y="132" fill="#d8cfc0">display_name</text>
+      <text x="38" y="150" fill="#d8cfc0">display_address, display_postcode</text>
+      <text x="38" y="168" fill="#d8cfc0">service_categories, country_names</text>
+      <text x="38" y="186" fill="#d8cfc0">associated_organisations</text>
+      <text x="38" y="204" fill="#b9b1a2">match_string, geographies</text>
+    </g>
+  </g>
+
+  <!-- Entity 2: group_member_detail.parquet -->
+  <g>
+    <rect x="366" y="24" width="256" height="220" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M366 34 Q366 24 376 24 H612 Q622 24 622 34 V64 H366 Z" fill="#302a23"/>
+    <text x="380" y="42" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="600">group_member_detail</text>
+    <text x="380" y="57" fill="#e0b867" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">group_member_detail.parquet</text>
+    <line x1="366" y1="64" x2="622" y2="64" stroke="#5e4f38" stroke-width="1"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+      <text x="380" y="84" fill="#b9a17b" font-weight="600">FK</text>
+      <text x="406" y="84" fill="#ece6da">reference_build_id</text>
+      <text x="380" y="103" fill="#b9a17b" font-weight="600">FK</text>
+      <text x="406" y="103" fill="#ece6da">location_group_id</text>
+      <text x="380" y="122" fill="#b9a17b" font-weight="600">FK</text>
+      <text x="406" y="122" fill="#ece6da">source_record_id</text>
+      <text x="380" y="141" fill="#b9a17b" font-weight="600">FK</text>
+      <text x="406" y="141" fill="#ece6da">organisation_id</text>
+      <text x="380" y="159" fill="#b9a17b" font-weight="600">FK</text>
+      <text x="406" y="159" fill="#ece6da">source_observation_id</text>
+      <line x1="378" y1="169" x2="610" y2="169" stroke="#3b362e" stroke-width="1"/>
+      <text x="380" y="186" fill="#d8cfc0">detail_kind, value_text</text>
+      <text x="380" y="204" fill="#d8cfc0">identifier_system, relation_kind</text>
+      <text x="380" y="222" fill="#d8cfc0">evidence_table, evidence_id</text>
+      <text x="380" y="238" fill="#b9b1a2">current_eligible</text>
+    </g>
+  </g>
+
+  <!-- Entity 3: organisation.parquet -->
+  <g>
+    <rect x="658" y="62" width="140" height="148" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M658 72 Q658 62 668 62 H788 Q798 62 798 72 V102 H658 Z" fill="#302a23"/>
+    <text x="668" y="80" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="600">organisation</text>
+    <text x="668" y="95" fill="#e0b867" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5">organisation.parquet</text>
+    <line x1="658" y1="102" x2="798" y2="102" stroke="#5e4f38" stroke-width="1"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">
+      <text x="668" y="122" fill="#d4a24c" font-weight="600">PK</text>
+      <text x="688" y="122" fill="#ece6da">organisation_id</text>
+      <line x1="668" y1="132" x2="788" y2="132" stroke="#3b362e" stroke-width="1"/>
+      <text x="668" y="151" fill="#d8cfc0">organisation_name</text>
+      <text x="668" y="169" fill="#d8cfc0">organisation_kind</text>
+      <text x="668" y="187" fill="#b9b1a2">identity_status</text>
+    </g>
+  </g>
+
+  <!-- Entity 4: source_edition.parquet -->
+  <g>
+    <rect x="24" y="274" width="256" height="112" rx="10" fill="#26211b" stroke="#806943" stroke-width="1.5"/>
+    <path d="M24 284 Q24 274 34 274 H270 Q280 274 280 284 V312 H24 Z" fill="#302a23"/>
+    <text x="38" y="292" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="600">source_edition</text>
+    <text x="38" y="306" fill="#e0b867" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">source_edition.parquet</text>
+    <line x1="24" y1="312" x2="280" y2="312" stroke="#5e4f38" stroke-width="1"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">
+      <text x="38" y="332" fill="#d4a24c" font-weight="600">PK</text>
+      <text x="64" y="332" fill="#ece6da">source_edition_id</text>
+      <line x1="36" y1="342" x2="268" y2="342" stroke="#3b362e" stroke-width="1"/>
+      <text x="38" y="360" fill="#d8cfc0">publisher, source_product_id</text>
+      <text x="38" y="376" fill="#b9b1a2">published_date, source_format</text>
+    </g>
+  </g>
+
+  <!-- Dashed note box: Filter & geography links (generous padding, short wrapped lines) -->
+  <g>
+    <rect x="366" y="274" width="432" height="112" rx="10" fill="#26211b" stroke="#5e4f38" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="384" y="298" fill="#ece6da" font-family="Inter, system-ui, sans-serif" font-size="12.5" font-weight="600">Filter and geography links (member_filter.parquet)</text>
+    <text x="384" y="320" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5">Each register record carries its own postcode, country and area</text>
+    <text x="384" y="338" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5">claims. When you combine filters (such as Hospital + postcode),</text>
+    <text x="384" y="356" fill="#b9b1a2" font-family="Inter, system-ui, sans-serif" font-size="11.5">one register record must confirm both filters together.</text>
+    <text x="384" y="374" fill="#8f8779" font-family="Inter, system-ui, sans-serif" font-size="10.5">Full schema: docs/data_dictionary.md on GitHub.</text>
+  </g>
+
+  <!-- Crow's-foot 1: location_group_export (1) to (1..many) group_member_detail -->
+  <g stroke="#d4a24c" stroke-width="1.8" fill="none" stroke-linecap="round">
+    <line x1="280" y1="94" x2="366" y2="94"/>
+    <line x1="290" y1="86" x2="290" y2="102"/>
+    <line x1="296" y1="86" x2="296" y2="102"/>
+    <line x1="350" y1="86" x2="350" y2="102"/>
+    <path d="M366 86 L352 94 L366 102"/>
+  </g>
+  <text x="323" y="82" fill="#e0b867" font-family="Inter, system-ui, sans-serif" font-size="11" text-anchor="middle">has claims</text>
+
+  <!-- Crow's-foot 2: group_member_detail (0..many) to (0..1) organisation -->
+  <g stroke="#b9a17b" stroke-width="1.8" fill="none" stroke-linecap="round">
+    <line x1="622" y1="138" x2="658" y2="138"/>
+    <path d="M622 130 L634 138 L622 146"/>
+    <circle cx="638" cy="138" r="3.5" fill="#1d1a16"/>
+    <circle cx="647" cy="138" r="3.5" fill="#1d1a16"/>
+    <line x1="653" y1="130" x2="653" y2="146"/>
+  </g>
+  <text x="640" y="121" fill="#b9a17b" font-family="Inter, system-ui, sans-serif" font-size="10.5" text-anchor="middle">role</text>
+
+  <!-- Indirect provenance link: source_edition -> (via source_observation) group_member_detail -->
+  <g stroke="#b9a17b" stroke-width="1.8" stroke-dasharray="4 3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M280 330 H324 V159 H366"/>
+  </g>
+  <text x="324" y="246" fill="#b9a17b" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">via source_</text>
+  <text x="324" y="259" fill="#b9a17b" font-family="Inter, system-ui, sans-serif" font-size="10" text-anchor="middle">observation</text>
+
+  <!-- Legend bar -->
+  <rect x="24" y="402" width="774" height="26" rx="6" fill="#25221e"/>
+  <g font-family="Inter, system-ui, sans-serif" font-size="11" fill="#b9b1a2">
+    <text x="40" y="419"><tspan fill="#d4a24c" font-family="ui-monospace, monospace" font-weight="600">PK</tspan> Primary key</text>
+    <text x="155" y="419"><tspan fill="#b9a17b" font-family="ui-monospace, monospace" font-weight="600">FK</tspan> Foreign key</text>
+    <text x="270" y="419">|| Exactly one</text>
+    <text x="372" y="419">|&lt; One or many</text>
+    <text x="480" y="419">o| Zero or one</text>
+    <text x="588" y="419">o&lt; Zero or many</text>
+  </g>
+</svg>

@@ -1,117 +1,133 @@
-# Location reference bundle
+# Healthcare reference bundle
 
-Schema `1.0.0`. Column definitions, joins, identifier recipes and name normalisation are in [data_dictionary.md](data_dictionary.md). This note is how to download, check, load and replace one build.
+## Public geography coverage
 
-A build id identifies one produced dataset. A new build time does not by itself mean the rows changed. Adding a column is compatible within major version 1. Renaming, removing, or changing the meaning of a column needs a new major version. Do not import a bundle whose `schema_version` is missing or whose major version is not 1.
+Public v1 and v2 releases and their recovery caches exclude Northern Ireland NSPL postcode rows and geography derived from them. ONS applies [separate NI reuse terms](https://www.ons.gov.uk/methodology/geography/licences). Register records, their supplied addresses, towns and postcodes, postcode search and exact grouping remain available. Independently published register areas and country assertions retain their own evidence paths. A service's NI postcode does not acquire a council or health area through the NSPL lookup, even when the service comes from a multi-country product.
 
-## Download
+In v2, an NI address has `postcode_lookup_outcome=not_attempted`, no lookup edition, and `postcode_lookup_rule=nspl-gb-1`. This intentional coverage boundary is distinct from an invalid, unmatched or terminated postcode. Lookup projection `lookup-3` prevents reuse of older lookup caches. No wire columns or enumerations change. Association regression metrics exclude the removed NI postcode areas from both comparison builds, while comparing current country coverage across its lookup-to-register fallback. Native evidence, records and other routes retain their guards. Older v1 history without source-area provenance loses its NI health-area code, while keeping its identity, names, postcode and dates; new snapshots distinguish source areas. Comparison diagnostics do not repeat excluded historical postcode-to-area mappings.
 
-The refresh workflow copies the current files onto the `data-latest` release. Until the first publish of schema 1.0.0, that release does not contain the zip. After that publish, the files are:
+Great Britain can also have geography gaps when postcodes are absent, invalid, unmatched or terminated. Region and county fields are England-specific; health-area types differ by nation. Towns are source address text, not inferred by NSPL.
 
-- <https://github.com/Jamie-Packer/healthcare-location-finder/releases/download/data-latest/location-reference-bundle.zip>
-- <https://github.com/Jamie-Packer/healthcare-location-finder/releases/download/data-latest/location-reference-bundle.zip.sha256>
+The v1 country fallback recognises the native BT postal area without NSPL, preserving its single-country summary. V2 retains independently supplied country and single-country-product assertions; a multi-country record whose only country evidence was NSPL can remain without a country assertion while still being selectable by name, code or postcode.
 
-The zip is one build. It contains `location.csv`, `search_entity.csv`, `entity_site.csv`, `entity_alias.csv`, `entity_identifier.csv`, `identity_changes.csv`, `entity_changes.csv`, `manifest.json`, `data_dictionary.md`, `coverage.md`, `ATTRIBUTION.md` and `release_diff.json`. The `.sha256` file is the checksum of the zip and is not inside it.
+## Verify and load a build
 
-Each publish also creates a release named `data-<build_id>`. That tag is not replaced. A later `data-latest` does not change a tag you have already downloaded. The release this contract replaces had no build id, so keep your own copy of any older snapshot.
+The publication contract is **2.0.0**. The [dictionary](data_dictionary.md) and [machine-readable contract](reference_contract.json) define the ordered 20-table inventory, types, keys and versioned reader recipes. The registry in `ingest/v2/schema.py` generates both.
 
-The Parquet files on the same release are the same rows in another format. They are not inside the zip. `manifest.json` lists them under `parquet`. The files inside the zip are listed under `outputs`.
+1. Fetch `channel.json` from the configured repository's `reference-v2-channel` branch. Each pointer identifies an immutable release by tag and pins its manifest by SHA-256.
+2. Download the named `manifest.json`, check its exact-byte hash and confirm its build ID, schema and supported contract hash. Download the needed assets from the same release and verify each against the pinned manifest.
+3. To verify a complete build, put all Parquet files, metadata and the source cache in one directory. Use the same build ID for all joins. Keep previous compatible releases for repeatable comparisons.
 
-`build_status` in the manifest is `normal` when every source was fetched, `degraded` when a source was reused from its last good copy, and `partial` when a source was left out. `sample` and `fixture` are not full snapshots. Do not use them when the download fails.
-
-## Check
-
-1. Compare the zip's SHA-256 with the `.sha256` file. On Windows, `Get-FileHash location-reference-bundle.zip -Algorithm SHA256`. The two hashes must match before you unzip.
-2. Unzip the whole archive into an empty folder. One zip is one build. Do not mix files from two zips.
-3. Open `manifest.json`. `schema_version` must start with `1.`. `worktree_dirty` is false on a release built from a clean checkout. `outputs` gives each file's row count, byte size and SHA-256.
-4. Read `coverage.md` for the geography, the exclusions, and whether any source is stale or missing. `publisher_date` is the publisher's edition, `checked_at` is when the file was read, and `built_at` is when the tables were made.
-
-From a checkout of this repository, `python -m ingest.bundle verify location-reference-bundle.zip` checks the manifest, the checksums, the keys, the references and the column types. A schema major version other than 1 fails with `unsupported schema version`. A bad checksum, a duplicate key, a dangling membership or a value that does not match its type fails the same way. A shared alias is allowed.
-
-## Load
-
-Import keys and codes as text, including leading zeros. Empty fields are null. Dates are `YYYY-MM-DD`. Booleans are `true` or `false`. Details are in the dictionary.
-
-Load `manifest.json` and `data_dictionary.md` first and stop if the schema major version is not 1. Then load the five reference tables, in any order:
-
-1. `location.csv`
-2. `search_entity.csv`
-3. `entity_site.csv`
-4. `entity_alias.csv`
-5. `entity_identifier.csv`
-
-`identity_changes.csv` and `entity_changes.csv` are the comparison with the previous release. They are not part of the reference model.
-
-Joins:
-
-1. `search_entity.entity_id` to `entity_site.entity_id`.
-2. `entity_site.location_id` to `location.location_id`.
-3. `entity_alias.entity_id` and `entity_identifier.entity_id` to `search_entity.entity_id`.
-4. A site entity joins to its site on `search_entity.location_id`. That column is empty for every other entity type. `entity_id` for a site is `site:` plus the location id, so the two values are not the same.
-
-Replace the folder below with the directory you extracted. It does not have to be this path.
-
-```powerquery
-let
-    LocationReferenceFolder = "C:\location-reference",
-    LoadText = (fileName as text, textColumns as list) as table =>
-        let
-            source = Csv.Document(
-                File.Contents(LocationReferenceFolder & "\" & fileName),
-                [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]
-            ),
-            promoted = Table.PromoteHeaders(source, [PromoteAllScalars = true]),
-            typed = Table.TransformColumnTypes(
-                promoted,
-                List.Transform(textColumns, each {_, type text})
-            )
-        in
-            typed,
-    Location = LoadText("location.csv", {"location_id", "nhs_code", "regulator_id", "parent_code", "postcode"}),
-    Entity = LoadText("search_entity.csv", {"entity_id", "code", "location_id"}),
-    Membership = LoadText("entity_site.csv", {"entity_id", "location_id"}),
-    Alias = LoadText("entity_alias.csv", {"alias_id", "entity_id", "source_record_key"}),
-    Identifier = LoadText("entity_identifier.csv", {"entity_id", "identifier_value"})
-in
-    Location
+```powershell
+python -m ingest.bundle verify <release-directory>
 ```
 
-Give the same text type to every other key or code you keep. Filter `Membership` to one `entity_id`, then join `Location` on `location_id`, for the current sites linked to that place.
+The release contains 20 base Parquet tables, four Parquet serving assets and standalone manifest, attribution, dictionary, coverage, acquisition and comparison files. Keys and qualified codes are text. Parquet preserves native nulls and calendar dates. Acquisition times are UTC strings. The first build has typed-empty adjacent-build comparison tables. The separate `source-cache.zip` holds last-good acquisition inputs.
 
-## Examples
+## Read the evidence
 
-These rows show the joins. A later build can add or drop a row. The zip you downloaded is the list for that build.
+- `source_record` is the qualified identity. `source_observation` identifies retained facts in a particular `source_edition`. Name, identifier, address and attribute claims point to their owning observation. Assertions point to source record endpoints and retain native relationship types, dates and edition.
+- `location_record` maps eligible records to suggested groups and their identifier-linked units. It records the selected observation and exact name/address claims used for grouping. Suggested groups use the normalised primary name and full postcode when a coherent pair is available. Unit members retain their individual native identities.
+- `organisation_record` binds source identities to organisation records. A supported cross-reference or qualified registration can join compatible records. Exact organisation-name groups are a picker aid. The optional address comparison uses a coherent name and retained office address agreed by the current candidates in the preferred product. Older offices cannot supply a pair. Conflicting candidates that would otherwise match are recorded with their evidence. `--org-name-address` is for review builds and remains disabled in scheduled builds.
+- `entity_location` retains each projected assertion or geography route and its member. Use `current_eligible` for current discovery. The reason, freshness and evaluation date explain the status. Count distinct groups after applying member filters.
+- `resolution_decision` and `resolution_evidence` retain direct candidate edges, the evidence checked and unit group assignments. Adjacent changes identify supported overlap and source-field trails. Group keys can change when the chosen pair changes. Organisation keys can change when the governing source anchor changes. Keep actual members and exact build IDs when retaining a selection.
+- `entity_changes` reports a single introduction or absence per comparison identity. On identities present in both builds it reports separate changed domains, such as native facts and classification. Use the published change IDs and reasons when joining adjacent-build evidence.
 
-**Site.** The Shelburne Hospital, `location_id` `92c342221e225e893ef81b724be65cbe`. NHS code `NT435` (`nhs_code_system` `ods`) and Care Quality Commission id `1-128767252`. `location_id_basis` is `ods` because that NHS code is on one current location. The identifier table keeps both values. The site entity is `site:` plus the location id, and `search_entity.location_id` carries the location id itself.
+Current organisation aliases and identifiers use observation-scoped support: an independent active observation can support its own claims; an embedded provider observation needs a current assertion citing that exact target observation. Current use and durable legal identity are separate judgements. Conformance retains qualified registration evidence even when the embedded service is no longer current. Reviewed misattributed or unresolved company-number claims are withheld from conformance under the [bounded identity exceptions](company_identity_exceptions.md); native claims remain intact. Within a product, strictly older dated active observations yield to the latest comparable date; tied and undated observations remain candidates. Single-valued provider fields use that rule for both current eligibility and change history. Undated disagreement remains a conflict. Superseded claims stay in the source evidence.
 
-**Provider.** `provider:RYY`, Kent Community Health NHS Foundation Trust, subtype `nhs_trust` from `ods_etr`. The provider link does not say which county a site is in. In one build this trust had sites in Kent, East Sussex and Surrey. Selecting the provider returns all of those sites. Selecting the county `county:E10000016` (Kent) returns the Kent sites of every provider, not this trust alone.
+The legacy CQC-location-ID/ODS-site-code rule additionally requires agreement on a supplied, valid-shaped full postcode and the supported NHS-provider crosswalk. A missing or different postcode leaves the candidate unresolved. An explicit CQC ODS-code field remains a distinct, stronger source assertion. Both selected addresses are retained as decision witnesses; different valid postcodes additionally appear as conflicting claims. That disagreement alone does not defeat an explicit cross-reference. Explicit incompatible provider ownership prevents the legacy NHS-provider crosswalk; a genuinely missing ownership field retains the guarded name/code fallback. Accepted links and their minimum evidence paths must connect every record in a combined unit or organisation; standalone verification checks that coverage.
 
-**Area.** Medway is a unitary authority. Its sites have no `county_name`, so they are not members of Kent. That is the same rule as the Medway check in the model tests. A missing county outside England, and for an English unitary authority, is unknown rather than an error.
+A CQC archive end for the same location and registration start prevents the corresponding active claim supporting current selection once that end is reached. A later registration start remains separately eligible. An independently observed organisation's decisive closure or future start conflicts with a current route unless fresh independent evidence positively orders a renewal after the applicable end. A stale active or closing ORD observation has no authority over a fresh core assertion. Unresolved overlaps and undated contradictions remain ineligible. An archived service's embedded provider, a missing target profile or an unknown status does not by itself close the organisation. Native claims remain unchanged. CIW update timestamps are parsed to calendar dates for ordering, with their exact native text retained; same-day observations remain tied.
 
-**Same name, two sites.** Airedale General Hospital, postcode `BD20 6TD`, is two sites:
+`scope-input-1` compares the selected member set and current organisation-association inputs. It does not compare the partition of those members into identifier-linked units. Use the mapping-domain changes and compare `location_record.unit_anchor_record_id` within each build when unit structure matters. An unchanged scope fingerprint does not establish unchanged site identity or authorise reuse of a saved assignment.
 
-| location_id | Provider | Regulator id |
-| --- | --- | --- |
-| `2fafc5aa0cd448efe23f0e106a5e6725` | Airedale NHS Foundation Trust (`RCF`) | `RCF22` |
-| `cfcbb68d1f4fdb699add27f72def305a` | Bradford District Care NHS Foundation Trust (`TAD`) | `TADY6` |
+Care Inspectorate acquisition currently retains allowed adult-service rows with native status Active or blank. It excludes inactive and unrecognised statuses before fact extraction. Consequently, acquired history is not a complete historical Scottish register; retaining those additional rows would be a separate coverage change.
 
-The shared name does not merge them. Compare names on `entity_alias`, not on `match_string`. `match_string` also contains the parent, the town, the postcode and the codes, and it drops common words.
+`reference-term-1` carries exact native or derived term attribution. Historical terms require explicit opt-in. `group-export-1` has one summary per qualifying group. `group-member-detail-1` preserves its member, claim and witness paths. Join summary to detail on `reference_build_id` and `location_group_id`. Member filters use OR within a facet and AND across facets on the same member and compatible address route. The export's broad keyword string combines member names, current organisation names, compact postcodes and qualified native identifiers. Components follow stable member, evidence-kind and native-role order, independent of regenerated edition/claim IDs. The postcode discovery route uses source address syntax and retains the lookup outcome in member detail. Only current lookup results support current postcode-derived geography.
 
-## Identifiers
+The app initially loads the search entity, organisation, member filter and location summary assets, previewing up to 100 matching rows in the table while exporting every matching location across the full filtered result set. Select a result row to inspect its linked organisations, with full register details and original relationship claims available on demand. The Full guide provides an opt-in lookup for older (inactive) records with source date types; the underlying `other_names` and `date_conflicts` queries remain available through the Python catalogue reader and published Parquet evidence tables. Historical terms include inactive observations and strictly older comparable observations of a selected location member from the same product. Names repeated in that member's selected observation stay current, and the original claims remain in the evidence tables. Conflicts are read directly from the retained facts without a current location assignment. Other names from unselected active observations retain their source claim and product and have separate inspection paths. Each asset uses the accepted manifest checksum. App exports include the locations CSV (`groups.csv`), optional Excel workbook (`locations.xlsx`, up to 200,000 rows) and `selection.json` recording the build ID and filter parameters (`member-filter-2` for app text searches that also match member area and organisation terms); full member-level evidence (`group_member_detail.parquet`, plus optional `members.csv` up to 200,000 rows via the Python reader) is available from GitHub Releases.
 
-`location_id` and `entity_id` are text. They are not replaced on a rebuild when the governing source value is unchanged. A change of name, spelling, address or row order does not change them. A name match is not a merge.
+## Comparison and historical provider lookup
 
-Northern Ireland hospital ids hash the stored `site_key`. That key was first written from the upper-case name and the compacted postcode, and it is now a column on the hospital list. Editing the name or the postcode does not mint a new id. Editing `site_key` does. RQIA provider ids are derived from the provider name, because that register has no provider id. A renamed RQIA provider is a new provider key. No other id is minted from a display name.
+`release_diff.json.semantic_input_profiles` labels `match-input-1` as **current_eligible_only**. A zero delta does not establish unchanged historical matching inputs. Historical consumers compare the fingerprints of their selected opt-in terms, or retain the full build binding. Identity and scope comparisons do not authorise reuse of a saved assignment.
 
-An England location moves from a Care Quality Commission id to an Organisation Data Service id when its organisation code is on exactly one current location. The old and new keys are both kept in `entity_identifier`. That is a transition. It is not a promise that the surrogate never changes.
+A reused native relationship instance with incompatible endpoints or role semantics is listed in `native_instance_conflicts`. `native_instance_conflict_details` cites previous/current build IDs and exact assertion paths. This warning does not automatically reject an independently supported newer relationship. Within one edition, contradictory active/inactive statuses on one overlapping instance are conflicted and ineligible; independent instances and non-overlapping intervals remain separate evidence.
 
-`identity_changes.csv` is the difference from the previous `data-latest` release. `transition` is one row with both site keys, including a Care Quality Commission location that moved to an Organisation Data Service key. `unresolved` means the same identifier points at more than one site, and this build does not pick one: each of those sites is its own row, with only that release's key filled in. A site whose key changed is not also listed as removed and added. `entity_changes.csv` lists added, removed and renamed sites and entities, and added or removed memberships. A rename keeps the same id. Nothing in either file deletes a previous zip.
+Archive-only embedded providers can have unknown operating state and no owned historical term. Their names/codes are retained in canonical facts. To find the source's historical provider evidence, join a deactivated-location assertion's `target_observation_id` to `source_name` or `source_identifier`. Keep the assertion, provider observation and build together. For example:
 
-## Replace a snapshot
+```sql
+select r.assertion_id, r.subject_record_id as location_record_id,
+       r.target_record_id as provider_record_id, r.target_observation_id,
+       n.source_name_id, n.name_text, o.record_state
+from source_relationship r
+join source_edition e using (source_edition_id)
+join source_observation o on o.source_observation_id=r.target_observation_id
+join source_name n on n.source_observation_id=r.target_observation_id
+where e.source_product_id='cqc/deactivated_locations';
+```
 
-1. Keep the zip you are using, and the `.sha256` file beside it.
-2. Download the new zip and its `.sha256` file. The build id is in `manifest.json` after you unzip, and it is also the name of the `data-<build_id>` release.
-3. Check the new checksum, then unzip into a new folder. Point the folder parameter at that folder.
-4. To go back, point the folder parameter at the previous extract. Do not copy single CSV files from a newer zip into an older folder.
+This records that the archived source named that provider; it does not establish operating status at an incident date or assign a provider-only case to every linked site. Broader historical-term coverage remains an explicit consumer-interface decision.
 
-The Monday workflow publishes when the source files change, and also when the output contract changes and the files do not. A failed check does not replace `data-latest` or an existing `data-<build_id>` release.
+The standalone verifier recomputes organisation-edge dispositions from canonical assertions, observations, slots and the manifest evaluation/freshness inputs, checking false-current and missing eligible routes. It also checks exact-observation current organisation terms, native normalisation and required current/historical term paths, per-member detail coverage and native detail values, scoped route evidence and keyword composition. A correctly typed empty asset, omitted source path or unrelated normalised value is invalid even when the manifest describes the supplied bytes accurately.
+
+## Source handling and rebuilds
+
+CQC spreadsheet discovery accepts spaces, URL-encoded spaces and underscores in dated filenames, and padded or unpadded days. It retains the newest dated link and tries both filename styles when probing is necessary. Group summaries can display a supplied street and town even when the postcode is unusable; this never creates valid grouping evidence.
+
+The publisher validates core products in all four UK nations and can use compatible last-good projections for up to 28 calendar days since their last successful check. Optional history coverage and ORD enrichment have separate states. A required-core failure leaves the channel at the last accepted release.
+
+Checked acquisition requires the declared native evidence headers and consumed ODS column positions as well as identity and row-count checks. In particular, an absent NSPL termination column is rejected; a supplied blank termination value means current. CIW update dates must parse when supplied. A rejected product can use its verified last-good projection. After resolution, per-product observation, postcode/street/registration/update-date fill, qualified identifier, provider assertion, location, group, retained-association and current-association counts by role are compared with the accepted compatible build. Count changes exceeding 25% with a 40-row floor, or fill-rate losses exceeding 10 percentage points on at least 40 observations, stop preparation for review. ORD-attributed metrics remain outside the required-core gate. When optional target evidence is stale or absent, current-route loss can additionally use an allowance bounded by the previous routes with independent ORD target evidence; unrelated core losses remain guarded. These are relative checks against accepted source evidence. The first build and a contract-incompatible baseline explicitly lack this comparison.
+
+Association counts follow the actual relationship, address or explicit observation evidence of every non-self route. ORD metrics remain visible but are excluded from the required-core regression gate; its outages and ageing remain separately reported degradation.
+
+For a legitimate source change, manually dispatch **Refresh healthcare reference**, operation **prepare**, with comma-separated `accept_source_change` product keys and a public `reason`. Review every product of a multi-file acquisition together. The acceptance bypasses only those products' count/fill bands. Required headers, minimum coverage, cache age and structural checks still apply. The source ledger records `band_override` and `override_reason`; the manifest records the full `source_change_acceptance`. Scheduled runs cannot supply acceptance. `force` only requests a rebuild. A preparation with source acceptance always creates reviewable bytes.
+
+Acquisition diagnostics preserve each product's failure type and a safe detail, including expected headers and internal validation rules. HTTP diagnostics include the exception type and status, without response text or URLs. Workflow summaries and a single reference-v2 attention issue signal cached/omitted products, enabled ORD degradation and stale codes. Valid core data can still be promoted with optional degradation, after which the reporting job marks the run failed. A clean stable-channel promotion or verified unchanged-state skip closes the issue. A successful preview or candidate publication does not close it. An unavailable verified ORD daylight artifact is reported even when the release cache still contains usable facts; this qualification participates in unchanged-state skipping. The ORD collector writes outcome totals and a warning for incomplete coverage while retaining a successful artifact for the cross-run reader.
+
+After 14 quiet days, successful source checks force a new build to refresh the accepted success clock. Failed checks never refresh it. The maintained NI hospital list has a 365-day review interval from its oldest `checked_on`; an overdue or missing date is reported as degradation and remains inspectable.
+
+The published cache retains allowlisted product projections, source member hashes and scoped lookup artifacts. Product edition digests exclude physical row locators and acquisition time. The current office-address allowlist covers explicitly identified public bodies. Private-provider office matching needs a separate product-level evidence and redistribution check before that scope can expand. Company and charity numbers retain their original text and issuer qualification. The converter keeps service premises and structured extent clues within the catalogue's coverage. Contact and manager fields and unconstrained conditions text are outside the projection. See [CQC data reuse](https://www.cqc.org.uk/about-us/transparency/using-cqc-data), [CIW data reuse](https://www.careinspectorate.wales/our-data), [ODS coverage](https://digital.nhs.uk/services/organisation-data-service) and [RQIA's open-data register](https://www.opendatani.gov.uk/%40the-regulation-and-quality-improvement-authority/rqia-regulated-services).
+
+The retained v1 publisher uses its original CQC/CIW public cache columns, excluding the additional provider-office fields retained by shared converters for v2. Its staging parser accepts native CQC ISO datetimes as calendar days; the converter preserves the original value. A retained-v1 build fails if fewer than 90% of supplied registration starts or ends survive staging.
+
+ORD `enrichment_state` describes usable data availability. A failed latest check can coexist with a usable last-good copy and complete availability. Failed, empty and unattempted counts separately require attention when the bridge is enabled, even on an unchanged build; they prevent closing the attention issue until a later clean check. They never reset the last successful-check clock or independently block valid core data.
+
+Sanitized projection `public-fields-5` retains the corrected NI practice name and address columns and Welsh prescribing-setting roles, and suppresses unqualified `ods/eother` office addresses, alongside `ods/ephp`, in both publication and cache. Names, native codes and source-backed relationships remain available. Older projections cannot restore those offices. Original date precision/format and explicit supplied blanks remain evidence; single-valued operator/commissioner text is retained once as the provider-field claim. PHS AddressLine4 supplies the composite address's fourth component without inventing a native Town field. Name-only RQIA providers retain service-anchored derived identities and supplied names, with no invented native provider code.
+
+The Friday 10:00 UTC ORD cache workflow provides bounded daylight lookups for eligible Welsh sites and directly referenced records. Monday's 04:00 UTC refresh reads a verified artifact or compatible last-good cache. The per-code ledger separates failed, empty and unattempted checks and records the age of the last success. A changed eligible site list retains compatible entries for remaining sites and their direct targets. Skipped requests keep their existing outcomes and clocks. An empty successful response confirms a check, but supplies no organisation evidence: it is reported as degraded enrichment. Expired facts remain inspectable without supporting current associations or organisation-only matching terms. A fresh independent source can still support its own current name/code. The repository maintainer owns the bridge replacement review by 31 August 2027, ahead of the planned September retirement. [ODS ORD catalogue](https://digital.nhs.uk/developer/api-catalogue/organisation-data-service-ord), [ODS retirement update](https://digital.nhs.uk/services/organisation-data-service/news-and-alerts/latest-news).
+
+The Friday writer starts empty on its first successful pass. If a successful prior run exists and none of its artifacts or the older candidates verifies, collection fails before upload. Use the manual **reseed** input only when intentionally starting the ledger over after loss of all compatible artifacts. A verified prior artifact still takes precedence. Monday can continue from its compatible release cache or publish valid core coverage with unknown optional relationships.
+
+ODS trust-site ePACT exclusion tests the exact pipe-delimited role RO31, not the RO317 diagnostic-centre role. Multi-country ETS and independent-sector site files do not supply a default premises country: use supported geography or leave country unresolved. Single-country products retain their documented fallback. NI practice column 2 is the organisation name and columns 5–8 retain the address. Welsh column 26 contains non-primary prescribing-setting roles; column 14 is an allocation subtype. Explicit proposed, dormant or unfamiliar statuses are retained outside current selection. In-scope rows with a valid identity and blank name remain source-anchored fallbacks.
+
+PHS acquisition requires the registered native address and classification headers before conversion. A missing header rejects that product; a blank beneath a real header remains supplied-blank evidence. Version 4 caches cannot restore version 5 mappings, so the first version 5 build needs compatible acquisition of every required product. A failure leaves the accepted channel unchanged.
+
+ODS flat files use their legal dates and native status; ODS legal dates can reflect substitute code dates rather than incorporation or first day of service, and NI practice files default missing start dates to 1974. CQC location registration and Care Inspectorate service registration apply to the matching observation. ORD uses its operational interval when supplied, with legal timing as the fallback. Original interval lists remain in source attributes and the app's original assertion view. Future openings, unusable applicable dates and conflicts between an explicit active status and an ended applicable period remain inspectable outside the current selection.
+
+The pipeline stages typed facts in DuckDB. The SQL models in `dbt/reference` supply relational candidates to Python identity resolution. The publisher then joins those decisions to exact source evidence, generates the consumer profiles and checks the exported files by reimporting them. The earlier dbt project remains available for comparing the version-one transformation. The old `location_history.parquet` remains associated with its original schema and release.
+
+The publisher also executes the four singular SQL tests in `dbt/reference/tests` against its resolved candidate. The dbt project/profile supports standalone use of the same models. Python remains the identity and policy authority. The ORD reader retains a narrow normalisation for pre-cutover artifacts without `eligible_codes`, including the pinned verification input; the usual digest, projection and timestamp checks still apply.
+
+## Promotion and rollback
+
+| Channel or tag | Role |
+|---|---|
+| `reference-v2-preview-<build_id>` | Review prerelease |
+| `reference-v2-candidate-<build_id>` | Candidate prerelease |
+| `reference-v2-<build_id>` | Normal release verified against the prepared bytes |
+| `reference-v2-channel` | Branch containing the current channel pointer |
+| `data-<build_id>`, `data-latest` | Retained v1 history and reader assets |
+
+The writer stages the exact assets in a draft and checks the remote byte sizes and digests. The tag stays bound to those assets. Then the writer publishes with the generic latest flag disabled and updates the one channel file using the expected Git file SHA. Scheduled and manual promotions and rollbacks use the same concurrency group. A stale expected SHA means the prepared operation needs a new review against the current channel. The build ID includes the producing commit, Actions run and attempt. Local preview IDs work with the local reader.
+
+The Monday workflow runs one publisher. It uses v2 when `REFERENCE_V2_PROMOTION_ENABLED` is `true` and the scheduled branch matches `REFERENCE_V2_PUBLISHER_BRANCH` (defaulting to the repository default branch). Otherwise it runs the v1 refresh. After switching to v2, existing v1 consumers use the retained v1 release until they adopt the Parquet contract. Before cutover, verify repository immutability and branch permissions, the hosted reader's cold and warm paths, and the retained v1 fallback for the transition. Create the dedicated channel branch and use the refresh workflow's manual operation to prepare and promote the reviewed v2 package on the approved publisher branch. The app can adopt the v2 channel after its first successful promotion. `REFERENCE_V2_ORD_ENABLED` independently gates scheduled cache collection and use after hosted handoff verification. [GitHub release limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases), [GitHub immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+
+While v1 is retained, **Refresh healthcare reference v1** remains directly dispatchable with its `force` and `reset_history` recovery inputs. The scheduled caller continues to use the same reusable workflow.
+
+For a reviewed contract update, update the publisher and intended readers explicitly, prepare a candidate and review its unavailable comparison before forward promotion. The publisher validates the predecessor pointer's structure and pinned manifest independently of contract support. An incompatible predecessor supplies sequencing and provenance only; none of its cache or data tables is reused. The diff is labelled `incompatible_baseline`. Forward promotion keeps the increasing sequence and expected-SHA guard and records `previous_contract_sha256`. Readers continue to reject unsupported contracts. Keep the existing channel file rather than deleting or editing its sequence. Rollback still requires a contract supported by the running publisher and reader.
+
+An outage of a required source during that upgrade stops the new build until acquisition succeeds; the accepted channel remains unchanged. Scheduled publication requires an `adjacent_v2` comparison against the current accepted build. First publications and contract upgrades are saved as preparation artifacts, raise a review-required alert and wait for reviewed manual forward promotion. A degradation warning cannot bypass this stop. After a reviewed build is accepted, later builds can again qualify for automatic publication.
+
+The structural v1 migration baseline is pinned in `release.json` to `data-20261130T150816Z-b4eca6c`. Earlier screening used `data-20261123T150152Z-b4eca6c`; migration deltas and those screening totals describe different snapshots.
+
+A manual rollback uses an existing compatible normal tag, its reviewed manifest SHA, the current pointer Git SHA and a reason. It advances the sequence while selecting the older immutable bytes. The reader rejects a lower sequence or divergent bytes at the same sequence.
