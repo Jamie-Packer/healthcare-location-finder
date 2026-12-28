@@ -1,14 +1,14 @@
 {
-  "build_id": "20261221T114332Z-7da9ae320716-r50792435876-a1",
+  "build_id": "20261228T125904Z-7da9ae320716-r52299320902-a1",
   "channel": "reference-v2",
   "contract_sha256": "23dfe6ae7135dc6a787fe26e9d00845cc4649623cd5cd0ed6020d8b698e0d676",
-  "immutable_release_tag": "reference-v2-20261221T114332Z-7da9ae320716-r50792435876-a1",
+  "immutable_release_tag": "reference-v2-20261228T125904Z-7da9ae320716-r52299320902-a1",
   "manifest_asset": "manifest.json",
-  "manifest_sha256": "3b983709ef88da3fdeec1b8500927b889e8514a2af43f5ba60e2cc9ee7a863fe",
-  "previous_build_id": "20261214T204114Z-7da9ae320716-r49387059309-a1",
-  "previous_pointer_sha": "2685dc7bc2f2c46ee943bebbc4acecb412198429",
-  "promoted_at": "2026-12-21T11:53:52.981722+00:00",
+  "manifest_sha256": "482b685efa45fdf0bff23998bce52e984c64828a3be9cd3e6108ef37ff71faf1",
+  "previous_build_id": "20261221T114332Z-7da9ae320716-r50792435876-a1",
+  "previous_pointer_sha": "c407a8f34866ee02d6c833a9bb99099542e65b77",
+  "promoted_at": "2026-12-28T13:12:43.586670+00:00",
   "promotion_kind": "forward",
-  "promotion_sequence": 3,
+  "promotion_sequence": 4,
   "schema_version": "2.0.0"
 }
